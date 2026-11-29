@@ -16,7 +16,8 @@ for users: [`README.md`](README.md).
 | Location watermark, fall log, emergency alarm, Discord alerts (fixed channel) | Working |
 | Fall analysis: movement after a fall, people around, sudden vs gradual, patterns, priority | Built; reaches the window since 25 Nov; needs a camera retest |
 | Urgency meter, Clear log | Built 25 Nov; needs a look on a real screen |
-| Automated tests (`tests/`, 10 tests) | All 10 passed on macOS with real PySide6 |
+| Case Desk Phase 1 | Shared styling, GUI copy and motion controller are in place for later widget integration |
+| Automated tests (`tests/`, 16 tests) | All 16 passed on macOS with real PySide6 |
 
 ## Do these first
 
@@ -31,6 +32,7 @@ for users: [`README.md`](README.md).
 
 | When | Change |
 |---|---|
+| 29 Nov | Added the Case Desk visual foundation and tests for GUI metadata and motion. |
 | 29 Nov | Reconciled the workspace and testing docs and added root agent instructions. |
 | 29 Nov | Protected active tests and docs in `cleanup-legacy.ps1` and restored the Windows CPU PyTorch and torchvision pins in `requirements.txt`. |
 | 29 Nov | Fixed the `gradual_pattern()` KeyError and added regression tests for missing wrists and sparse hip visibility. |

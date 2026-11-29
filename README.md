@@ -40,7 +40,8 @@ the only optional network use is a text alert to caregivers on Discord.
 - `app_modules/tracking.py` — per-person tracking (`PersonTracker`): IDs and each person's 5-frame fall check.
 - `app_modules/fallanalysis.py` — fall analysis: each person's last 8 s of keypoints (`PoseHistory`, measured in torso lengths so near and far people compare) and the detector's real frame rate (`FrameRateMeter`), movement after a fall, people around, sudden vs gradual and the priority of each fall.
 - `app_modules/falllogdialog.py` and the UI component modules (`videoview.py`, `urgencymeter.py`, `stattile.py`, `logomark.py`) — focused behavior and widgets.
-- `app_modules/common.py` — shared settings, constants, Qt imports, the posture rules and the video labels.
+- `app_modules/common.py` — shared Qt imports, posture rules, video labels, and the Case Desk palette, focus styles, priority glyphs, and estimate labels.
+- `app_modules/motion.py` — transition durations and saved reduced-motion preference for future Case Desk controls.
 - `tests/` — automated tests (no camera needed); see *Testing the fall analysis*.
 
 ```mermaid

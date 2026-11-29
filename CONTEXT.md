@@ -328,6 +328,11 @@ look the same. Colours are constants above `STYLESHEET`: a teal accent for
 actions; priority colours amber (check), orange (urgent), red (critical) and
 green (recovered / all clear). Numbers use the fixed-width system font.
 
+The Case Desk stylesheet uses flat surfaces and a light-blue keyboard focus
+ring. Future Case Desk controls can use the GUI-only priority and pattern
+metadata in `common.py` and the one-shot `MotionController` in `motion.py`.
+The controller stores `ui/reduced_motion` in the per-user Vertebrate settings.
+
 - **Header:** logo mark, product name, device chip, live clock, state pill.
 - **Main column:** the banner, the live view (`VideoView`: state-coloured
   border, LIVE tag, placeholder when off) and Start monitoring / Stop / Fall log
@@ -457,6 +462,7 @@ Vertebrate/
 │   ├── tracking.py                # PersonTracker, Track, helper exemption
 │   ├── fallanalysis.py            # Pose history, post-fall watch, bystanders, type, patterns, priority
 │   ├── mainwindow.py              # MainWindow: UI, fall/alert/alarm flow
+│   ├── motion.py                  # Saved motion preference and one-shot transitions
 │   ├── falllog.py                 # FallLog: events, CSV, clear()
 │   ├── falllogdialog.py           # Fall log window, Clear log
 │   ├── caregivers.py              # Discord notifier and setup dialog
@@ -597,9 +603,10 @@ Automated tests use `unittest` and need no camera:
 | `tests/test_frame_signal.py` | 2 | Analysis dict survives a real queued `frame_ready`; slot type matches |
 | `tests/test_fall_analysis.py` | 5 | Bystanders near someone already lying or lying toward the camera, sudden-fall timing, and gradual falls with missing wrists or sparse hips |
 | `tests/test_fall_log.py` | 3 | Clear log keeps a byte-identical backup; a fall in progress survives; nothing to clear |
-| **Total** | **10** | |
+| `tests/test_ui_foundation.py` | 6 | GUI metadata coverage, motion settings, instant updates and keyed interruption |
+| **Total** | **16** | |
 
-All 10 tests passed on macOS on 29 Nov 2026 using
+All 16 tests passed on macOS on 29 Nov 2026 using
 `.venv/bin/python -m unittest discover -s tests -v`, including the frame signal
 tests with real PySide6.
 Add focused tests for every change to posture rules, tracking, analysis or the
