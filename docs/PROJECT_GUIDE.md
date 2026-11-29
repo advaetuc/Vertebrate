@@ -40,15 +40,15 @@ A confirmed track stays confirmed through three missed frames. The tracker retai
 
 ### How fast did they go down?
 
-Each ID keeps up to eight seconds of joint positions, capped at 480 samples. The code follows the hips from their earlier standing level to their final level. It times the middle 10%–90% of the drop and divides that time by 0.65 to estimate the whole descent. Under 1.5 seconds is sudden; otherwise it is gradual. Estimates from 1 to 2 seconds also get a borderline flag.
+Each ID keeps up to eight seconds of joint positions, capped at 480 samples. The code follows the hips from their earlier standing level to their final level. It times the middle 10%–90% of the drop and divides that time by 0.65 to estimate the whole descent. It also measures the hips’ peak speed and how fast the torso tilts, on lightly smoothed joints. Slow hips with a slow tilt mean gradual; otherwise under 1.5 seconds is sudden and longer is gradual. Estimates from 1 to 2 seconds also get a borderline flag.
 
 If the person was already on the floor when first seen, the posture can still be confirmed. The descent is “unclear” because the camera missed the start. Missing hip points, a small drop or long gaps can also leave the type unclear.
 
 ### What pattern did the camera see?
 
-**Sudden descent.** The code estimates which joints finished dropping first, whether the arms reached out, and the direction when visible. Hands first can suggest a trip; hips first can suggest a slip; knees or upper body first without an arm reaction can suggest a collapse. The output describes a possible pattern.
+**Sudden descent.** The code times when each body part is half-way down, whether the arms reached out, whether the feet slid, and the direction. Each sign is yes, no or unknown; a camera facing the person cannot see forwards or backwards, so those signs are unknown there. Forwards with the hands first or arms out can suggest a trip; backwards, or hips first with sliding feet, a slip; knees or upper body first, straight down, without an arm reaction, a collapse. Signs that conflict or are unknown leave the pattern unclear. The output describes a possible pattern.
 
-**Gradual descent.** The code checks, in order, for a hand held near the chest, signs of unsteadiness such as sideways hip sway, then a controlled descent such as lowering smoothly or pausing partway. Weak evidence leaves the pattern unclear.
+**Gradual descent.** The code checks, in order, for a hand held near the chest while leaning or while a walk slows down, signs of unsteadiness such as sideways hip sway, then a controlled descent such as lowering slowly from standing or pausing partway. Weak evidence leaves the pattern unclear.
 
 ### Did they move, get up or receive help?
 
@@ -142,7 +142,7 @@ Start at **app.py**. The files below it in this list live in **app_modules/**. F
 
 ### Can it tell why someone fell?
 
-“It estimates visible patterns. A hand near the chest can trigger Critical even if the person is holding a phone. A deliberate lie-down can resemble a fall, and a crowded view can cause ID swaps. We describe what the camera saw.”
+“It estimates visible patterns. A hand held at the chest only counts with a lean or a slowing walk, so an upright phone does not trigger it, but neither does an upright clutch. A deliberate lie-down can resemble a fall, and a crowded view can cause ID swaps. We describe what the camera saw.”
 
 ### What accuracy can we claim?
 

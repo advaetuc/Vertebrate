@@ -26,6 +26,7 @@ REPORT_KEYS = {
     "moved_after_critical", "down_s", "fall_type", "descent_s", "borderline", "type_note",
     "type_final", "first_contact", "direction", "arms", "nearby", "with_them", "approaching",
     "helpers", "help_after_s", "ever_nearby", "no_response", "priority",
+    "start_posture", "v_hip_peak", "omega_peak", "view_quality",  # added in Phase 3
 }
 WRIST_ELBOW = [7, 9]
 

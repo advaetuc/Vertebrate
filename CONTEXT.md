@@ -2,7 +2,7 @@
 
 **Role:** Repository-specific source of truth for engineers and coding agents.  
 **Active application:** `app.py` (launcher) + the `app_modules/` package.  
-**Reconciled:** 2026-11-29 through Case Desk Phase 6 and Fall Engine v2 Phases 0-2.\
+**Reconciled:** 2026-11-29 through Case Desk Phase 6 and Fall Engine v2 Phases 0-3.\
 **Handoff state:** see `HANDOFF.md` (status, open items, next steps).
 
 This document describes the inspected workspace. It distinguishes active code
@@ -227,35 +227,64 @@ coming over = distance dropped ≥ 1 within 2 s; `no_response` = someone nearby
 ID takes over the vanished bystander's entry (≤ 1.5 s, ≤ 1.5 torso lengths).
 `PersonTracker.helper_ids()` feeds the helper exemption (section 1).
 
+**Kinematics (Fall Engine v2 Phase 3).** `kinematics.py` is pure NumPy (no Qt,
+no other app module): `median_filter_3()` (centred 3-point NaN-aware median;
+a missing value stays missing; the same one-frame lag for every joint),
+`windowed_slope()` (least-squares slope over a centred window of ≥ 0.3 s,
+counting one frame interval per sample: 5 frames at 15 fps, 9 at 30 fps),
+`torso_tilt_deg()` (`arccos(clip(Δy / max(l0, on-screen length), -1, 1))`;
+None below 0.35 l0 on screen), `view_quality()` (median standing shoulder width
+/ l0: ≤ 0.42 `side_on`, ≥ 0.60 `front_on`, between `oblique`, else `unknown`)
+and `crossing_time_50()`. The analysis runs on median-filtered joints.
+
 **Sudden vs gradual (phase 3).** `descent_analysis()` times the hip centre's
-drop: standing level = median of the highest standing-frame hip positions,
-floor level = median of the last 3 frames. The last complete 10 % → 90 %
-crossing is timed with interpolation and divided by `DESCENT_SHARE` = 0.65
-(real falls speed up and slow down). Sudden < 1.5 s; borderline 1–2 s. Drop
-< 0.6 torso, no standing frame, no complete crossing, or a frame gap > 0.75 s →
-`unclear` with a reason (`type_note`). Measured at confirmation and again for
-`TYPE_SETTLE_S` = 1.5 s, then fixed (`type_final`). Synthetic falls of 0.4–5 s at
-8 and 15 fps were timed within about 10 %.
+drop: start level = median of the highest hip positions in `standing` frames
+(or, without any, upright `sitting` frames: torso < 35° from vertical with the
+hips < 1 torso above the ankles; `start_posture`), floor level = median of the
+last 3 frames. The last complete 10 % → 90 % crossing is timed with
+interpolation and divided by `DESCENT_SHARE` = 0.65. Also `v_hip_peak` (peak
+downward least-squares hip speed, torso/s) and `omega_peak` (peak tilt speed,
+deg/s, from frames tilted ≥ `TILT_RATE_MIN_DEG` = 20°: near upright arccos is
+ill-conditioned) from 10 % − 0.3 s to 90 % + 0.3 s, and `view_quality`.
+Partition (every case gets one type): not seen upright, drop < 0.6 torso, no
+complete crossing or a frame gap > 0.75 s → `unclear` with a reason
+(`type_note`); else `v_hip_peak` < `GRADUAL_MAX_V` = 1.25 and (`omega_peak`
+unknown or < 65) → `gradual`; else < 1.5 s → `sudden`; else `gradual`.
+Borderline 1–2 s. Measured at confirmation and again for `TYPE_SETTLE_S` =
+1.5 s, then fixed (`type_final`). The report adds `start_posture`,
+`v_hip_peak`, `omega_peak` and `view_quality`.
 
-**Sudden-fall patterns (phase 5A).** `fall_pattern()` looks from the hips' 10 %
-time − 0.4 s to the 90 % time + 0.6 s. First contact: each part (`PARTS`: hips,
-knees, hands = wrists, upper = nose + shoulders) "landed" when it covered 85 %
-of its own drop (perspective-independent; a part must drop ≥ 0.4 torso). Parts
-within `TIE_S` = 0.1 s tie; hands in a tie = hands first; a hips+knees tie = no
-order. Arms reached out = a wrist ≥ 0.8 torso from the shoulder–hip segment on
-≥ 2 frames (overhead arms count). Direction (profile views only) from the nose's
-facing side and where the head ends up. Rules in order: arms not out and
-knees/upper first → `collapse`; hands first, knees first with arms, or arms out
-and forward → `trip`; hips first or backward → `slip`; arms not out and a
-hips+knees tie → `collapse`; else `unclear`.
+**Sudden-fall patterns (phase 5A, ternary since Fall Engine v2 Phase 3).**
+`fall_pattern()` looks from the hips' 10 % time − 0.4 s to the 90 % time +
+0.6 s. Each part (`PARTS`: hips, knees, hands = wrists, upper = nose +
+shoulders) is timed when it passes 50 % of its own drop (it must drop ≥ 0.4
+torso); a part leads another only when ≥ `LEAD_MIN_S` = 0.08 s earlier
+(`first_contact` = the part that leads all others; no tie-break). Every
+observation is True / False / None. Sideways observations (`direction`,
+`arms`, `ankle_slide`) are None on a `front_on` or `unknown` view and need
+`OBLIQUE_MARGIN` = 1.25 more evidence on an oblique one. Arms out = a wrist
+≥ 0.8 torso from the shoulder–hip segment on ≥ 2 frames; direction from the
+nose's facing side and where the head ends up; feet slid = ankles moved ≥ 0.5
+torso (≤ 0.25 = stayed). Rules (more than one match → `unclear`): `collapse` =
+knees or upper before the hips (or all together), arms not out, hips moved
+< 0.45 torso; on a front-on/unknown view only when the knees clearly lead both
+the hips and the upper body (never from unknown arms). `trip` = observable,
+forwards, hands before the hips or arms out, feet did not slide. `slip` =
+observable, backwards, or hips before the upper body with the feet sliding.
+Else `unclear`; `pattern_detail()` then says when the camera angle hid
+sideways movement.
 
-**Gradual-fall patterns (phase 5B).** `gradual_pattern()` looks from 3 s before
-the descent to 0.5 s after it. Hand to chest: a wrist within 0.45 torso of the
-chest spot (35 % of the way from shoulders to hips) held ≥ 1.0 s → `chest`.
-Unsteady: the hips zigzag sideways (≥ 2 reversals of 0.2 torso; walking one way
-gives none) or an arm out ≥ 0.5 s before half-way down → `unsteady`.
-Controlled: hip descent speed never above 1.6 torso/s, or hips resting ≥ 0.6 s
-part-way down → `controlled`. Order: chest → unsteady → controlled → unclear.
+**Gradual-fall patterns (phase 5B, revised in Fall Engine v2 Phase 3).**
+`gradual_pattern()` looks from 3 s before the descent to 0.5 s after it, in
+order: `chest` = a wrist within 0.40 torso of the chest spot (35 % of the way
+from shoulders to hips) held ≥ 1.2 s, with the torso leaning ≥ 15° while the
+hand is there before the descent, or (observable views) sideways walking
+slowing to half its speed into the descent; `unsteady` = observable view and
+the median-filtered hips zigzag sideways (≥ 2 reversals of 0.2 torso) or an
+arm out ≥ 0.6 s before half-way down; `controlled` = started standing,
+`v_hip_peak` ≤ 1.25 and tilt speed unknown or ≤ 60°/s, or hips resting ≥ 0.6 s
+part-way down; else `unclear`. `chest_s`, `sway`, `reaching`, `sat_first` and
+`smooth` are still reported.
 
 **Priority.** `priority_of(report)`, highest first:
 
@@ -527,6 +556,7 @@ Vertebrate/
 │   ├── camerathread.py            # CameraThread: capture, model, frame_ready
 │   ├── tracking.py                # PersonTracker, Track, helper exemption
 │   ├── fallanalysis.py            # Pose history, post-fall watch, bystanders, type, patterns, priority
+│   ├── kinematics.py              # Pure NumPy: median filter, LSQ slope, tilt, view quality, 50 % crossing
 │   ├── mainwindow.py              # MainWindow: UI, fall/alert/alarm flow
 │   ├── motion.py                  # Saved motion preference and one-shot transitions
 │   ├── falllog.py                 # FallLog: events, CSV, clear()
@@ -684,7 +714,8 @@ The person-fall columns describe the first fall confirmed in the clip;
 `initial_priority` is the priority when its type settled; `id_switches` =
 track IDs seen on >= 3 frames beyond `expected_people` (blank without it);
 `phantom_bystanders` = IDs counted near a fallen person that were seen on
-fewer than 3 frames. `v_hip_peak` and `view_quality` stay blank until Phase 3.
+fewer than 3 frames. `v_hip_peak` and `view_quality` come from the report
+(Phase 3).
 Labels come from `--labels` (CSV or JSON), `--expected-label`,
 `--expected-people` or `--label-from-name`. `--det-conf` (default
 `DET_CONF_MIN`, 0 = keep all) applies the app's box gate at replay time, and the
@@ -714,12 +745,13 @@ Automated tests use `unittest` and need no camera:
 | `tests/test_ui_phase6.py` | 7 | Focus rail, responsive layout, shortcuts, accessibility and Retry |
 | `tests/test_replay_harness.py` | 12 | Stale-watch fix (new fall after Posture cleared, brief clear keeps the watch), 15 fps resampling, byte-identical replay CSV, `id_switches`, `phantom_bystanders` (and the metric itself), the `--det-conf` gate, keypoint-confidence percentiles, extract-to-replay cache round trip |
 | `tests/test_stillness_v2.py` | 9 | Jittery still person (5 px at 40/80/160 px torsos) reaches critical; clean timing unchanged at 15/30 fps; jitter floor; 0.2 s twitch keeps counting; 1.2 s movement and a 0.35 core shift reset; moved after critical; low-confidence limb wobble ignored; report keys |
+| `tests/test_kinematics_v2.py` | 16 | `kinematics.py` units; 240-run synthetic matrix (collapse, slip, trip, sit-down, controlled × 0/45/90° × 15/30 fps × 8 seeds) with no confident wrong label; side-on slip 16/16; front-on trip never collapse; phone at chest is not `chest`, slumping is. Helper: `tests/synthetic_falls.py`. Takes about 1-2 minutes |
 | `tests/test_tracking_v2.py` | 12 | Transient detections never bystanders, 3-frame bystanders counted, tentative streaks; one ID through a 0.3 s fall with a 2-frame dropout at 15/30 fps; no swap 1.0-1.5 torso lengths apart; widened gate (one-to-one, size, standing excluded); keypoint confidence masking |
-| **Total** | **81** | |
+| **Total** | **97** | |
 
-The original 48 tests passed on macOS on 29 Nov 2026 using real PySide6. The 33
+The original 48 tests passed on macOS on 29 Nov 2026 using real PySide6. The 49
 Fall Engine v2 tests (`test_replay_harness.py`, `test_tracking_v2.py`,
-`test_stillness_v2.py`) have not yet been run with the project's macOS environment; they passed in a Linux
+`test_stillness_v2.py`, `test_kinematics_v2.py`) have not yet been run with the project's macOS environment; they passed in a Linux
 sandbox with a stand-in for PySide6, together with `test_fall_analysis.py` and
 `test_fall_log.py`.
 The Case Desk checks run offscreen with simulated signals and isolated log
@@ -788,12 +820,14 @@ or the fall log.
   yet; expect wrong or unclear labels until a replay of the URFD clips and
   staged falls has been checked (`tools/replay.py`; the clips are not in this
   workspace yet).
-- **Slip read as trip:** in a synthetic 0.6 s slip at 15 fps the hips land one
-  frame (0.067 s) before the hands; the 0.1 s tie window and "hands win a tie"
-  make it a trip on 8 of 8 noise seeds.
-- **Collapse read as trip** in 1 of 27 synthetic cases with heavy keypoint
-  wobble on a small person (it becomes Critical after 15 s still anyway).
-- **Hand to chest** is triggered by a phone or cup held at chest height.
+- **Ternary patterns abstain often:** on the synthetic matrix the front-on
+  view gives `unclear` for every collapse, slip and trip, and the side-on and
+  45° collapse is often `unclear` (the earlier "slip read as trip" and "phone
+  at chest = chest" cases are fixed there; the Phase 2 rules mislabelled 124 of
+  the 240 runs). Thresholds are tuned on synthetic stick figures only.
+- **Hand to chest** now needs a lean or slowing walk with the hand held; a
+  person who clutches their chest standing perfectly upright reads as another
+  gradual pattern (Urgent or Check), not Critical.
 - **2D only:** a front-on camera cannot tell forward from backward; depth is
   guessed from body size.
 - **Tracker ID changes** when people overlap or during fast falls the widened

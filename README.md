@@ -258,8 +258,13 @@ standing height to the floor (from the last 8 seconds of that person's poses):
 - **Sudden** — down in under 1.5 s (a trip, slip or collapse).
 - **Gradual** — slower (sinking down, sliding off a chair, sitting down first).
   Between 1 and 2 s the label adds *borderline*.
-- **Unclear** — the person was not seen standing first, the hips hardly dropped,
-  or the frame rate was too low to time it.
+- **Unclear** — the person was not seen standing (or sitting upright) first,
+  the hips hardly dropped, or the frame rate was too low to time it.
+
+The speed is also measured directly (the hips' peak speed, and how fast the
+torso tilted, on lightly smoothed joints): a fall whose hips never moved faster
+than 1.25 torso lengths a second, with a slow tilt, is gradual even if it
+lasted under 1.5 s.
 
 Each fall then gets a **priority**, shown in the banner colour, the Discord
 title and colour, and the fall log:
@@ -282,15 +287,19 @@ alarm delay you set.
 ### How a sudden fall happened: collapse, slip or trip
 
 For a **sudden** fall, Vertebrate also looks at *how* the body went down:
-which part reached the floor first (hips, knees, hands, or head and shoulders),
-whether the arms reached out to break the fall, and — when the camera sees the
-person from the side — whether they fell forwards or backwards.
+which part went down first (hips, knees, hands, or head and shoulders, timed
+half-way down; a part only counts as first when it is clearly earlier), whether
+the arms reached out, whether the feet slid, and whether they fell forwards or
+backwards. Each sign is yes, no or **unknown**: a camera that faces the person
+cannot see forwards or backwards, so those signs are unknown there and the
+pattern is usually *unclear* (the signs say "camera angle front-on"). A
+pattern is only named when its signs agree; conflicting signs give *unclear*.
 
 | Pattern | Typical signs | Priority | What it may mean |
 |---|---|---|---|
-| **Collapse** | Knees or head/shoulders first, no arm movement to break the fall | 🔴 Critical | Possible loss of consciousness (fainting, seizure or a heart problem) |
-| **Possible slip** | Hips first, or fell backwards | 🟠 Urgent | Fell backwards or onto the hips |
-| **Possible trip** | Hands first, or knees first with arms out, or forwards with arms out | 🟠 Urgent | Fell forwards and tried to break the fall |
+| **Collapse** | Knees or head/shoulders first (or all together), straight down, no arm movement to break the fall | 🔴 Critical | Possible loss of consciousness (fainting, seizure or a heart problem) |
+| **Possible slip** | Fell backwards, or hips first with the feet sliding | 🟠 Urgent | Fell backwards or onto the hips |
+| **Possible trip** | Fell forwards with the hands first or arms out, feet not sliding | 🟠 Urgent | Fell forwards and tried to break the fall |
 | **Unclear** | Anything else | 🟠 Urgent | — |
 
 A collapse is Critical from the start (it drops to Urgent if the person
@@ -307,15 +316,16 @@ started going down and at the descent itself:
 
 | Pattern | Typical signs | Priority | What it may mean |
 |---|---|---|---|
-| **Hand to chest** | A hand held at the chest for 1 s or more, before or while going down | 🔴 Critical | Possible chest pain or breathing trouble |
+| **Hand to chest** | A hand held at the chest for 1.2 s or more while leaning, or while a walk slows into the fall | 🔴 Critical | Possible chest pain or breathing trouble |
 | **Unsteady before falling** | Swaying side to side, or arms out as if reaching for support | 🟠 Urgent | Possible dizziness, weakness, or low blood pressure or sugar |
-| **Slow, controlled descent** | A smooth descent, or sitting down first | 🟡 Check | May have sat or lain down on purpose, or felt faint |
+| **Slow, controlled descent** | Started standing, slow hips and a slow tilt, or sitting down first | 🟡 Check | May have sat or lain down on purpose, or felt faint |
 | **Unclear** | Anything else | 🟠 Urgent | — |
 
 A gradual fall that fits none of these is now Urgent (it used to be Check):
-when unsure, Vertebrate errs on the side of caution. Holding a phone or a cup
-at chest height can look like a hand on the chest; turn to the person, not the
-label.
+when unsure, Vertebrate errs on the side of caution. A phone or a cup held at
+chest height while standing upright is no longer read as a hand to the chest;
+someone clutching their chest without leaning is therefore not Critical by the
+pattern alone. Turn to the person, not the label.
 
 ### People around a fallen person
 

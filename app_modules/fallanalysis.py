@@ -9,6 +9,8 @@ Pure Python + NumPy, same on Windows and macOS. Worker thread only."""
 from .common import *  # shared Qt imports, constants, and helpers
 import warnings
 
+from . import kinematics as kin
+
 # Pose history ---------------------------------------------------------------
 HISTORY_SECONDS = 8.0        # how far back each person's pose history reaches (a slow fall fits)
 HISTORY_MAX_SAMPLES = 480    # hard cap per person (60 fps x 8 s), whatever the frame rate
@@ -321,6 +323,15 @@ BORDERLINE_S = (1.0, 2.0)  # descents in this range are labelled "borderline"
 MIN_DROP_TORSOS = 0.6      # the hips must drop at least this much to judge the speed
 MAX_FRAME_GAP_S = 0.75     # a longer gap between frames during the drop = cannot time it
 TYPE_SETTLE_S = 1.5        # the type is re-measured for this long after confirmation
+# Fall Engine v2 Phase 3: velocities and tilt on 3-point median-filtered joints.
+GRADUAL_MAX_V = 1.25       # torso lengths/s: peak hip speed below this (and slow tilt) = gradual
+GRADUAL_MAX_OMEGA = 65.0   # deg/s: ...with the torso tilting no faster than this
+CONTROLLED_MAX_OMEGA = 60.0  # deg/s: a controlled descent tilts no faster than this
+KIN_PAD_S = 0.3            # peak speeds are read from 10 % - 0.3 s to 90 % + 0.3 s of the drop
+TILT_RATE_MIN_DEG = 20.0   # tilt speed is read only from frames tilted at least this far:
+                           # near upright arccos is ill-conditioned (1 px can read as ~8 deg)
+SIT_TILT_MAX = 35.0        # deg: torso this upright, with the hips low, = sitting
+SIT_HIP_ANKLE_MAX = 1.0    # torso lengths: hips less than this above the ankles = low (sitting)
 
 # Priority of a fall, highest first. The emoji and words are used on Discord.
 PRIORITIES = ("critical", "urgent", "check", "recovered")
@@ -332,28 +343,72 @@ PRIORITY_STYLE = {          # emoji, word, Discord colour, colour in the window
 }
 
 
+def _filtered(history: PoseHistory):
+    """(samples, times, 3-point median-filtered joints n x 17 x 2) of a history."""
+    samples = history.samples
+    joints = kin.median_filter_3(history.joints()) if samples else np.empty((0, 17, 2))
+    return samples, history.times(), joints
+
+
+def _start_frames(samples, joints, scale) -> tuple[str, list[int]]:
+    """'standing' / 'sitting' / 'unknown' and the indices of those frames.
+    Standing = posture 'standing' (hips not low above the ankles when visible);
+    sitting = not fallen, torso within SIT_TILT_MAX of upright, hips low."""
+    standing, sitting = [], []
+    with np.errstate(invalid="ignore"):
+        low = (kin.midpoints(joints, (15, 16))[:, 1] - kin.midpoints(joints, HIPS)[:, 1]) / scale < SIT_HIP_ANKLE_MAX
+        upright = kin.torso_tilt_series(joints, scale) < SIT_TILT_MAX  # False where unknown
+    for i, sample in enumerate(samples):
+        if sample.state == "fallen":
+            continue
+        if sample.state == "standing" and not low[i]:
+            standing.append(i)
+        elif low[i] and upright[i]:
+            sitting.append(i)
+    if standing:
+        return "standing", standing
+    if sitting:
+        return "sitting", sitting
+    return "unknown", []
+
+
 def descent_analysis(history: PoseHistory) -> dict:
-    """How fast this person went down, from their pose history.
+    """How fast this person went down, from their pose history (Fall Engine v2
+    Phase 3: 3-point median-filtered joints; every case gets exactly one type).
 
     Returns {"type": "sudden" | "gradual" | "unclear", "descent_s": seconds or
-    None, "drop": torso lengths, "borderline": bool, "reason": text}."""
+    None, "drop": torso lengths, "borderline": bool, "reason": text,
+    "start_posture": "standing" | "sitting" | "unknown", "v_hip_peak": peak
+    downward hip speed (torso lengths/s) or None, "omega_peak": peak torso
+    tilt speed (deg/s) or None, "view_quality": see kinematics.view_quality},
+    plus "t_start" / "t_end" (hips at 10 % / 90 % of the drop) when timed.
+
+    Unclear: not seen upright first, the hips dropped < MIN_DROP_TORSOS, no
+    complete 10-90 % crossing, or a frame gap > MAX_FRAME_GAP_S. Otherwise
+    gradual if v_hip_peak < GRADUAL_MAX_V and the tilt speed is unknown or
+    < GRADUAL_MAX_OMEGA; else sudden if descent_s < SUDDEN_MAX_S; else gradual."""
+    samples, times, joints = _filtered(history)
+    scale = history.body_scale()
+    view = kin.view_quality(samples, scale)
+    posture = "unknown"
+
     def unclear(reason, drop=0.0):
         return {"type": "unclear", "descent_s": None, "drop": round(drop, 2), "borderline": False,
-                "reason": reason}
-    points = []  # (time, hip y in pixels, posture state)
-    for sample in history.samples:
-        hips = joint_midpoint(sample.joints, HIPS)
-        if hips is not None:
-            points.append((sample.t, float(hips[1]), sample.state))
-    if len(points) < 4:
+                "reason": reason, "start_posture": posture, "v_hip_peak": None, "omega_peak": None,
+                "view_quality": view}
+    hip_ys = kin.midpoints(joints, HIPS)[:, 1] if len(joints) else np.empty(0)
+    ok = np.isfinite(hip_ys)
+    if ok.sum() < 4:
         return unclear("too few frames with the hips visible")
-    scale = history.body_scale()
     if not scale:
         return unclear("body size unknown")
-    floor_y = float(np.median([y for _, y, _ in points[-3:]]))
-    upright = [y for _, y, state in points if state == "standing"]
+    posture, start = _start_frames(samples, joints, scale)
+    upright = [float(hip_ys[i]) for i in start if ok[i]]
     if not upright:
+        posture = "unknown" if not start else posture
         return unclear("not seen standing before the fall")
+    pts_t, pts_y = times[ok], hip_ys[ok]
+    floor_y = float(np.median(pts_y[-3:]))
     top = min(upright)
     stand_y = float(np.median([y for y in upright if y <= top + 0.3 * scale]))
     drop = (floor_y - stand_y) / scale
@@ -362,7 +417,7 @@ def descent_analysis(history: PoseHistory) -> dict:
     low = stand_y + 0.1 * (floor_y - stand_y)    # image y grows downwards
     high = stand_y + 0.9 * (floor_y - stand_y)
     crossing, last_low = None, None
-    for i, (_, y, _) in enumerate(points):
+    for i, y in enumerate(pts_y):
         if y <= low:
             last_low = i
         elif y >= high and last_low is not None:
@@ -371,23 +426,40 @@ def descent_analysis(history: PoseHistory) -> dict:
     if crossing is None:
         return unclear("the start of the fall is not in view", drop)
     i10, i90 = crossing
-    if max(points[i + 1][0] - points[i][0] for i in range(i10, i90)) > MAX_FRAME_GAP_S:
+    if float(np.max(np.diff(pts_t[i10:i90 + 1]))) > MAX_FRAME_GAP_S:
         return unclear("too few frames during the fall (low frame rate)", drop)
 
     def when(i, level):  # interpolated time the hips passed `level` between samples i and i+1
-        (t0, y0, _), (t1, y1, _) = points[i], points[i + 1]
-        return t0 if y1 == y0 else t0 + (t1 - t0) * (level - y0) / (y1 - y0)
-    i10_end = next(i for i in range(i10, i90) if points[i + 1][1] > low)
-    i90_start = max(i for i in range(i10, i90) if points[i][1] < high)
+        t0, y0, t1, y1 = pts_t[i], pts_y[i], pts_t[i + 1], pts_y[i + 1]
+        return float(t0 if y1 == y0 else t0 + (t1 - t0) * (level - y0) / (y1 - y0))
+    i10_end = next(i for i in range(i10, i90) if pts_y[i + 1] > low)
+    i90_start = max(i for i in range(i10, i90) if pts_y[i] < high)
     t_low, t_high = when(i10_end, low), when(i90_start, high)
     seconds = max((t_high - t_low) / DESCENT_SHARE, 0.0)
+
+    # Peak speeds around the drop: least-squares slopes over >= 0.3 s.
+    near = (pts_t >= t_low - KIN_PAD_S) & (pts_t <= t_high + KIN_PAD_S)
+    speeds = kin.windowed_slope(pts_t, pts_y / scale)[near]
+    v_peak = float(np.nanmax(speeds)) if np.isfinite(speeds).any() else None
+    tilt = kin.torso_tilt_series(joints, scale)
+    tilt[tilt < TILT_RATE_MIN_DEG] = np.nan
+    tilt_rate = np.abs(kin.windowed_slope(times, tilt))[(times >= t_low - KIN_PAD_S) & (times <= t_high + KIN_PAD_S)]
+    omega = float(np.nanmax(tilt_rate)) if np.isfinite(tilt_rate).any() else None
+    if v_peak is not None and v_peak < GRADUAL_MAX_V and (omega is None or omega < GRADUAL_MAX_OMEGA):
+        kind = "gradual"
+    else:
+        kind = "sudden" if seconds < SUDDEN_MAX_S else "gradual"
     return {
         "t_start": t_low, "t_end": t_high,  # when the hips passed 10 % and 90 % of the drop
-        "type": "sudden" if seconds < SUDDEN_MAX_S else "gradual",
+        "type": kind,
         "descent_s": round(seconds, 2),
         "drop": round(drop, 2),
         "borderline": BORDERLINE_S[0] <= seconds <= BORDERLINE_S[1],
         "reason": "",
+        "start_posture": posture,
+        "v_hip_peak": None if v_peak is None else round(v_peak, 3),
+        "omega_peak": None if omega is None else round(omega, 1),
+        "view_quality": view,
     }
 
 
@@ -406,13 +478,19 @@ def fall_type_text(report: dict) -> str:
 
 
 def pattern_detail(report: dict) -> str:
-    """One line on why: 'Hips reached the floor first; fell backwards; arms reached out.'"""
+    """One line on why: 'Hips went down first; fell backwards; arms reached out.'
+    For an unclear pattern on a front-on (or unknown) camera angle, says so."""
+    view = report.get("view_quality")
+    gated = view in ("front_on", "unknown")
     if report.get("pattern") not in PATTERN_TEXT:
+        if gated and report.get("pattern") == "unclear":  # why the pattern could not be read
+            return ("Camera angle front-on: forward and backward movement not visible." if view == "front_on"
+                    else "Camera angle unknown: forward and backward movement not judged.")
         return ""
     parts = []
     first = report.get("first_contact")
     if first:
-        parts.append(f"{PART_NAMES[first]} reached the floor first")
+        parts.append(f"{PART_NAMES[first]} went down first")
     if report.get("direction"):
         parts.append(f"fell {report['direction']}")
     arms = report.get("arms")
@@ -423,12 +501,16 @@ def pattern_detail(report: dict) -> str:
     if report.get("chest_s"):
         if report["chest_s"] >= CHEST_MIN_S:
             parts.append(f"hand held to the chest for {report['chest_s']:.1f} s")
+    if report.get("ankle_slide"):
+        parts.append("feet slid forwards")
     if report.get("sway"):
         parts.append("swaying before the fall")
     if report.get("reaching"):
         parts.append("arms out, as if reaching for support")
     if report.get("pattern") == "controlled":
         parts.append("sat down first" if report.get("sat_first") else "went down slowly and smoothly")
+    if gated:
+        parts.append("camera angle front-on" if view == "front_on" else "camera angle unknown")
     text = "; ".join(parts) + "." if parts else ""
     return text[:1].upper() + text[1:]
 
@@ -457,15 +539,20 @@ def highest_priority(priorities) -> str | None:
 
 
 # Patterns of a sudden fall (phase 5A) -------------------------------------------
-# Which body part reaches the floor first, whether the arms reach out to break
-# the fall, and the direction. Each part's "floor" is where that part ends up
-# when lying, so this works whatever the camera angle; a part has "landed" when
-# it has covered LANDED_SHARE of its own drop.
+# Which body part goes down first, whether the arms reach out to break the fall,
+# the direction, and whether the feet slid. Each part's "floor" is where that
+# part ends up when lying, so this works whatever the camera angle; a part's
+# time is when it covers half of its own drop (Fall Engine v2 Phase 3: on
+# 3-point median-filtered joints). Every observation is True / False / None
+# (unknown); sideways (x) observations are unknown on a front-on view.
 PARTS = {"hips": (11, 12), "knees": (13, 14), "hands": (9, 10), "upper": (0, 5, 6)}
 PART_NAMES = {"hips": "hips", "knees": "knees", "hands": "hands", "upper": "head or shoulders"}
-LANDED_SHARE = 0.85        # share of a part's own drop that counts as "on the floor"
 MIN_PART_DROP = 0.4        # torso lengths a part must drop to be timed at all
-TIE_S = 0.1                # parts landing this close together landed "at the same time"
+LEAD_MIN_S = 0.08          # a part leads another only if half-way down this much earlier
+OBLIQUE_MARGIN = 1.25      # oblique view: sideways observations need this much more evidence
+ANKLE_SLIDE_TORSOS = 0.5   # ankles moved this far sideways in the image = feet slid
+ANKLE_STILL_TORSOS = 0.25  # ...this little = feet stayed (between: unknown)
+COLLAPSE_HIP_SHIFT = 0.45  # torso lengths: a collapse drops nearly straight down
 ARM_OUT_TORSOS = 0.8       # wrist this far from the shoulder-hip segment = arm out
 ARM_OUT_FRAMES = 2         # ...on at least this many frames of the fall
 FACING_MIN = 0.15          # nose this far ahead of the shoulders (profile view) = facing that way
@@ -486,12 +573,15 @@ VIDEO_LABEL = {"chest": "hand to chest"}  # pattern names on the video (ASCII on
 # Patterns of a gradual fall (phase 5B) ------------------------------------------
 GRADUAL_PRE_S = 3.0        # how long before the hips start dropping is looked at
 CHEST_SPOT = 0.35          # chest = this far from the shoulders towards the hips
-CHEST_RADIUS = 0.45        # a wrist this close (torso lengths) to that spot = hand on chest
-CHEST_MIN_S = 1.0          # ...held at least this long (before or while going down)
+CHEST_RADIUS = 0.40        # a wrist this close (torso lengths) to that spot = hand on chest
+CHEST_MIN_S = 1.2          # ...held at least this long (before or while going down)
+CHEST_SLUMP_DEG = 15.0     # ...with the torso leaning this far while the hand is there,
+DECEL_MIN_SPEED = 0.3      # ...or walking (torso lengths/s, hips sideways in the image)
+DECEL_SHARE = 0.5          # ...and slowing to this share of that speed before going down
 CHEST_GAP_S = 0.3          # a gap this short (a missed wrist) does not break the hold
 SWAY_STEP = 0.2            # torso lengths the hips move one way, then back, to count a sway
 SWAY_MIN_REVERSALS = 2     # left-right-left (walking in one direction is not swaying)
-REACH_MIN_S = 0.5          # arms out (ARM_OUT_TORSOS) this long before half-way down = reaching
+REACH_MIN_S = 0.6          # arms out (ARM_OUT_TORSOS) this long before half-way down = reaching
 SMOOTH_MAX_SPEED = 1.6     # torso lengths/s: a descent never faster than this is smooth
 SIT_PAUSE_S = 0.6          # hips resting this long part-way down = sat first
 SIT_PAUSE_MOVE = 0.1       # ...moving no more than this (torso lengths)
@@ -516,13 +606,14 @@ def _part_track(samples, indices):
     return track
 
 
-def _arm_out(sample: PoseSample, scale: float) -> bool | None:
-    """A wrist well away from the shoulder-hip segment (None if not visible)."""
+def _arm_out(sample: PoseSample, scale: float, margin: float = 1.0) -> bool | None:
+    """A wrist well away from the shoulder-hip segment (None if not visible);
+    `margin` > 1 asks for more distance (oblique views)."""
     shoulders, hips = joint_midpoint(sample.joints, SHOULDERS), joint_midpoint(sample.joints, HIPS)
     wrists = [sample.joints[i] for i in (9, 10) if np.isfinite(sample.joints[i]).all()]
     if shoulders is None or hips is None or not wrists or np.hypot(*(hips - shoulders)) < MIN_TORSO_PX:
         return None
-    return max(_distance_to_segment(w, shoulders, hips) for w in wrists) / scale >= ARM_OUT_TORSOS
+    return max(_distance_to_segment(w, shoulders, hips) for w in wrists) / scale >= ARM_OUT_TORSOS * margin
 
 
 def _hand_on_chest(sample: PoseSample, scale: float) -> bool | None:
@@ -565,18 +656,55 @@ def _reversals(values, step) -> int:
     return turns
 
 
+def _view_of(history: PoseHistory, descent: dict, scale) -> tuple[str, bool, float]:
+    """(view quality, sideways observations allowed, evidence margin)."""
+    view = descent.get("view_quality") or kin.view_quality(history.samples, scale)
+    observable = view in ("side_on", "oblique")
+    return view, observable, OBLIQUE_MARGIN if view == "oblique" else 1.0
+
+
+def _with_joints(samples, joints, keep):
+    """PoseSample copies carrying filtered joints (same t, box, state, confs) for
+    the samples where keep(sample) is true (only those: building one is not free)."""
+    return [PoseSample(s.t, s.box, j.astype(np.float32), s.state, s.confs)
+            for s, j in zip(samples, joints) if keep(s)]
+
+
+def _arm_out_ternary(frames, scale, margin) -> bool | None:
+    """Did a wrist reach well away from the shoulder-hip line during `frames`?
+    True / False, or None when not visible enough or between the margins."""
+    distances = []
+    for sample in frames:
+        shoulders, hips = joint_midpoint(sample.joints, SHOULDERS), joint_midpoint(sample.joints, HIPS)
+        wrists = [sample.joints[i] for i in (9, 10) if np.isfinite(sample.joints[i]).all()]
+        if shoulders is None or hips is None or not wrists or np.hypot(*(hips - shoulders)) < MIN_TORSO_PX:
+            continue
+        distances.append(max(_distance_to_segment(w, shoulders, hips) for w in wrists) / scale)
+    if len(distances) < max(2, len(frames) // 2):
+        return None
+    if sum(d >= ARM_OUT_TORSOS * margin for d in distances) >= ARM_OUT_FRAMES:
+        return True
+    if sum(d >= ARM_OUT_TORSOS / margin for d in distances) < ARM_OUT_FRAMES:
+        return False
+    return None
+
+
 def gradual_pattern(history: PoseHistory, descent: dict) -> dict:
-    """Pattern of a GRADUAL fall from the seconds before and during the descent:
-    hand held to the chest -> 'chest'; swaying or arms out reaching for
-    support -> 'unsteady'; a smooth descent or sitting first -> 'controlled'."""
+    """Pattern of a GRADUAL fall from the seconds before and during the descent
+    (Fall Engine v2 Phase 3, in this order): a hand held to the chest with the
+    torso slumping or walking slowing into the descent -> 'chest'; on a view
+    that shows sideways movement, swaying or arms out reaching for support ->
+    'unsteady'; started standing with a slow descent and slow tilt, or sat
+    first -> 'controlled'; otherwise 'unclear'."""
     out = {"pattern": "unclear", "chest_s": None, "sway": None,
            "reaching": None, "sat_first": None, "smooth": None}
     scale = history.body_scale()
-    samples = history.samples
-    if not scale or len(samples) < 6:
+    if not scale or len(history) < 6:
         return out
+    raw_samples, times, joints = _filtered(history)
+    view, observable, margin = _view_of(history, descent, scale)
     t_start, t_end = descent["t_start"], descent["t_end"]
-    window = [s for s in samples if t_start - GRADUAL_PRE_S <= s.t <= t_end + 0.5]
+    window = _with_joints(raw_samples, joints, lambda s: t_start - GRADUAL_PRE_S <= s.t <= t_end + 0.5)
     pre = [s for s in window if s.t <= t_start]
     early = [s for s in window if s.t <= t_start + 0.5 * (t_end - t_start)]  # before half-way down
     if len(window) < 6:
@@ -584,17 +712,36 @@ def gradual_pattern(history: PoseHistory, descent: dict) -> dict:
 
     # 1. Hand to the chest, before or while going down
     seen = [s for s in window if _hand_on_chest(s, scale) is not None]
+    chest_held = False
     if len(seen) >= len(window) // 2:
         out["chest_s"] = round(_longest_hold(window, lambda s: bool(_hand_on_chest(s, scale))), 1)
+        chest_held = out["chest_s"] >= CHEST_MIN_S
+    slump = decel = False
+    if chest_held:
+        # Not a phone or cup held upright: the torso leans while the hand is on the chest...
+        leaning = [s for s in pre if _hand_on_chest(s, scale)
+                   and (kin.torso_tilt_deg(s.joints, scale) or 0.0) >= CHEST_SLUMP_DEG]
+        slump = len(leaning) >= 2
+        # ...or walking slows down into the descent (sideways hip speed, observable views only)
+        hips_x = [(s.t, float(p[0]) / scale) for s, p in ((s, joint_midpoint(s.joints, HIPS)) for s in pre) if p is not None]
+        if observable and len(hips_x) >= 8:
+            ts = np.array([t for t, _ in hips_x]); xs = np.array([x for _, x in hips_x])
+            speed = np.abs(kin.windowed_slope(ts, xs))
+            first, last = speed[ts <= ts[0] + (ts[-1] - ts[0]) / 2], speed[ts >= ts[-1] - 0.5]
+            if np.isfinite(first).any() and np.isfinite(last).any():
+                early_v, late_v = float(np.nanmedian(first)), float(np.nanmedian(last))
+                decel = early_v >= DECEL_MIN_SPEED and late_v <= DECEL_SHARE * early_v
 
-    # 2. Unsteady: hips swaying side to side, or arms out (reaching for support)
-    hip_x = [float(p[0]) / scale for p in (joint_midpoint(s.joints, HIPS) for s in pre) if p is not None]
-    if len(hip_x) >= 4:
-        smooth_x = [float(np.mean(hip_x[max(0, i - 1):i + 2])) for i in range(len(hip_x))]  # calm the wobble
-        out["sway"] = _reversals(smooth_x, SWAY_STEP) >= SWAY_MIN_REVERSALS
-    arms_seen = [s for s in early if _arm_out(s, scale) is not None]
-    if len(arms_seen) >= max(3, len(early) // 2):
-        out["reaching"] = _longest_hold(early, lambda s: bool(_arm_out(s, scale))) >= REACH_MIN_S
+    # 2. Unsteady: hips swaying side to side, or arms out (reaching for support);
+    #    unknown when the view hides sideways movement.
+    if observable:
+        hip_x = np.array([float(p[0]) / scale for p in (joint_midpoint(s.joints, HIPS) for s in pre) if p is not None])
+        if len(hip_x) >= 4:
+            out["sway"] = _reversals(list(kin.median_filter_3(hip_x)), SWAY_STEP * margin) >= SWAY_MIN_REVERSALS
+        arms_seen = [s for s in early if _arm_out(s, scale) is not None]
+        if len(arms_seen) >= max(3, len(early) // 2):
+            out["reaching"] = _longest_hold(
+                early, lambda s: bool(_arm_out(s, scale, margin))) >= REACH_MIN_S
 
     # 3. Controlled: never fast, or a pause part-way down (sat first)
     hips = [(s.t, float(p[1]) / scale) for s, p in ((s, joint_midpoint(s.joints, HIPS)) for s in window)
@@ -613,12 +760,15 @@ def gradual_pattern(history: PoseHistory, descent: dict) -> dict:
                 sat = True
                 break
         out["sat_first"] = sat
+    v_peak, omega = descent.get("v_hip_peak"), descent.get("omega_peak")
+    slow = (descent.get("start_posture") == "standing" and v_peak is not None and v_peak <= GRADUAL_MAX_V
+            and (omega is None or omega <= CONTROLLED_MAX_OMEGA))
 
-    if out["chest_s"] is not None and out["chest_s"] >= CHEST_MIN_S:
+    if chest_held and (slump or decel):
         out["pattern"] = "chest"
     elif out["sway"] or out["reaching"]:
         out["pattern"] = "unsteady"
-    elif out["sat_first"] or out["smooth"]:
+    elif slow or out["sat_first"]:
         out["pattern"] = "controlled"
     return out
 
@@ -626,10 +776,22 @@ def gradual_pattern(history: PoseHistory, descent: dict) -> dict:
 def fall_pattern(history: PoseHistory, descent: dict) -> dict:
     """Pattern of the fall. Sudden: 'collapse', 'slip', 'trip' or 'unclear';
     gradual: 'chest', 'unsteady', 'controlled' or 'unclear'; type unclear: None.
-    Also returns the observations behind it: first_contact (a PARTS key or None),
-    direction ('forward' / 'backward' / None), arms (True = reached out, False =
-    did not, None = not visible); for gradual falls chest_s (seconds a hand was
-    on the chest), sway (bool), reaching (bool), sat_first (bool), smooth (bool)."""
+    Also returns the observations behind it, each True / False / None
+    (unknown): first_contact (the PARTS key that went half-way down at least
+    LEAD_MIN_S before every other timed part, or None), direction ('forward' /
+    'backward' / None), arms (reached out); for sudden falls ankle_slide (the
+    feet slid); for gradual falls chest_s (seconds a hand was on the chest),
+    sway, reaching, sat_first, smooth. On a front-on or unknown view the
+    sideways observations (direction, arms, ankle_slide, sway) are None, never
+    False. Sudden rules (more than one match = 'unclear'):
+      collapse  went down vertically first (knees or head/shoulders before the
+                hips, or all together), arms did not reach out, hips moved less
+                than COLLAPSE_HIP_SHIFT sideways; on a front-on/unknown view only
+                if the knees clearly went down before the hips and the upper body
+      trip      sideways observable, fell forwards, hands before the hips or arms
+                out, feet did not slide
+      slip      sideways observable, fell backwards, or hips before the upper body
+                with the feet sliding"""
     result = {"pattern": None, "first_contact": None, "direction": None, "arms": None,
               "chest_s": None, "sway": None, "reaching": None, "sat_first": None, "smooth": None}
     if descent.get("type") == "gradual" and "t_start" in descent:
@@ -637,86 +799,91 @@ def fall_pattern(history: PoseHistory, descent: dict) -> dict:
     if descent.get("type") != "sudden" or "t_start" not in descent:
         return result
     result["pattern"] = "unclear"
+    result["ankle_slide"] = None
     scale = history.body_scale()
-    samples = history.samples
-    if not scale or len(samples) < 4:
+    if not scale or len(history) < 4:
         return result
+    raw_samples, times, joints = _filtered(history)
+    view, observable, margin = _view_of(history, descent, scale)
     t0, t1 = descent["t_start"] - PATTERN_PRE_S, descent["t_end"] + PATTERN_POST_S
-    before = [s for s in samples if s.t < descent["t_start"] and s.state == "standing"]
-    during = [s for s in samples if t0 <= s.t <= t1]
-    after = samples[-3:]
+    upright_t = [s.t for s in raw_samples if s.t < descent["t_start"] and s.state != "fallen"][-4:]
+    last_t = [s.t for s in raw_samples[-3:]]
+    picked = _with_joints(raw_samples, joints, lambda s: s.t in upright_t or s.t in last_t or t0 <= s.t <= t1)
+    before = [s for s in picked if s.t in upright_t]  # the last 4 upright frames before the drop
+    during = [s for s in picked if t0 <= s.t <= t1]
+    after = [s for s in picked if s.t in last_t]
     if not before or len(during) < 3:
         return result
 
-    # 1. First contact: when each part covered LANDED_SHARE of its own drop.
-    landed = {}
+    def x_shift(indices):
+        start, end = _part_track(before[-4:], indices), _part_track(after, indices)
+        if not start or not end:
+            return None
+        return (float(np.median([x for _, x, _ in end])) - float(np.median([x for _, x, _ in start]))) / scale
+
+    # 1. When each part was half-way down its own drop.
+    crossed = {}
     for name, indices in PARTS.items():
-        start = _part_track(before[-4:], indices)
-        end = _part_track(after, indices)
+        start, end = _part_track(before[-4:], indices), _part_track(after, indices)
         track = _part_track(during, indices)
         if not start or not end or len(track) < 3:
             continue
         y_start = float(np.median([y for _, _, y in start]))
         y_end = float(np.median([y for _, _, y in end]))
-        if (y_end - y_start) / scale < MIN_PART_DROP:
-            continue
-        level = y_start + LANDED_SHARE * (y_end - y_start)
-        hit = next((t for t, _, y in track if y >= level), None)
+        hit = kin.crossing_time_50([t for t, _, _ in track], [y for _, _, y in track],
+                                   y_start, y_end, MIN_PART_DROP * scale)
         if hit is not None:
-            landed[name] = hit
-    first_parts = []
-    if landed:
-        earliest = min(landed.values())
-        first_parts = [name for name, t in landed.items() if t - earliest <= TIE_S]
-        if "hands" in first_parts:
-            result["first_contact"] = "hands"   # hands down with anything else = hands first
-        elif len(first_parts) == 1:
-            result["first_contact"] = first_parts[0]
-        elif set(first_parts) == {"hips", "knees"}:
-            result["first_contact"] = None      # sat straight down: no clear order
+            crossed[name] = hit
 
-    # 2. Arms: did a wrist move well away from the body's axis during the fall?
-    out_frames = visible_frames = 0
-    for sample in during:
-        shoulders = joint_midpoint(sample.joints, SHOULDERS)
-        hips = joint_midpoint(sample.joints, HIPS)
-        wrists = [sample.joints[i] for i in (9, 10) if np.isfinite(sample.joints[i]).all()]
-        if shoulders is None or hips is None or not wrists:
-            continue
-        axis = hips - shoulders
-        length = float(np.hypot(*axis))
-        if length < MIN_TORSO_PX:
-            continue
-        visible_frames += 1
-        # distance of each wrist from the infinite line through shoulders and hips
-        away = max(_distance_to_segment(w, shoulders, hips) for w in wrists) / scale
-        out_frames += away >= ARM_OUT_TORSOS
-    if visible_frames >= max(2, len(during) // 2):
-        result["arms"] = out_frames >= ARM_OUT_FRAMES
+    def leads(a, b):
+        if a not in crossed or b not in crossed:
+            return None
+        return crossed[b] - crossed[a] >= LEAD_MIN_S
 
-    # 3. Direction (profile views only): did the head end up on the side the person faced?
-    facing = []
-    for sample in before[-4:]:
-        nose, shoulders = sample.joints[0], joint_midpoint(sample.joints, SHOULDERS)
-        if np.isfinite(nose).all() and shoulders is not None:
-            facing.append((float(nose[0]) - float(shoulders[0])) / scale)
-    head_end = _part_track(after, PARTS["upper"])
-    hip_start = _part_track(before[-4:], HIPS)
-    if facing and head_end and hip_start and abs(float(np.median(facing))) >= FACING_MIN:
-        side = float(np.median([x for _, x, _ in head_end])) - float(np.median([x for _, x, _ in hip_start]))
-        if abs(side) / scale >= DIRECTION_MIN:
-            result["direction"] = "forward" if np.sign(side) == np.sign(np.median(facing)) else "backward"
+    def together(a, b):
+        return a in crossed and b in crossed and abs(crossed[a] - crossed[b]) < LEAD_MIN_S
+    for name in crossed:
+        others = [o for o in crossed if o != name]
+        if others and all(leads(name, o) for o in others):
+            result["first_contact"] = name
 
-    # 4. Pattern from the three observations.
-    first, arms, direction = result["first_contact"], result["arms"], result["direction"]
-    if arms is False and first in ("knees", "upper"):
-        result["pattern"] = "collapse"      # buckled or toppled with no protective reaction
-    elif first == "hands" or (first == "knees" and arms) or (arms and direction == "forward"):
-        result["pattern"] = "trip"
-    elif first == "hips" or direction == "backward":
-        result["pattern"] = "slip"
-    elif arms is False and first is None and set(first_parts) == {"hips", "knees"}:
-        result["pattern"] = "collapse"      # dropped straight down, arms limp
+    # 2. Sideways observations, only where the view shows them.
+    if observable:
+        result["arms"] = _arm_out_ternary(during, scale, margin)
+        facing = []
+        for sample in before[-4:]:
+            nose, shoulders = sample.joints[0], joint_midpoint(sample.joints, SHOULDERS)
+            if np.isfinite(nose).all() and shoulders is not None:
+                facing.append((float(nose[0]) - float(shoulders[0])) / scale)
+        head_end = _part_track(after, PARTS["upper"])
+        hip_start = _part_track(before[-4:], HIPS)
+        if facing and head_end and hip_start and abs(float(np.median(facing))) >= FACING_MIN * margin:
+            side = float(np.median([x for _, x, _ in head_end])) - float(np.median([x for _, x, _ in hip_start]))
+            if abs(side) / scale >= DIRECTION_MIN * margin:
+                result["direction"] = "forward" if np.sign(side) == np.sign(np.median(facing)) else "backward"
+        slide = x_shift((15, 16))
+        if slide is not None:
+            if abs(slide) >= ANKLE_SLIDE_TORSOS * margin:
+                result["ankle_slide"] = True
+            elif abs(slide) <= ANKLE_STILL_TORSOS:
+                result["ankle_slide"] = False
+
+    # 3. Ternary rules: a pattern needs positive evidence; a conflict is unclear.
+    hip_shift = x_shift(HIPS)
+    compact = hip_shift is not None and abs(hip_shift) < COLLAPSE_HIP_SHIFT
+    arms, direction, slid = result["arms"], result["direction"], result["ankle_slide"]
+    if observable:
+        crumple = (leads("knees", "hips") is True or leads("upper", "hips") is True
+                   or (together("hips", "upper") and ("knees" not in crossed or together("knees", "hips"))))
+        collapse = crumple and arms is False and compact
+    else:  # never from unknown arms: only knees clearly first, straight down
+        collapse = leads("knees", "hips") is True and leads("knees", "upper") is True and compact
+    trip = (observable and direction == "forward"
+            and (leads("hands", "hips") is True or arms is True) and slid is not True)
+    slip = (observable and (direction == "backward" or (leads("hips", "upper") is True and slid is True))
+            and not trip)
+    found = [name for name, hit in (("collapse", collapse), ("trip", trip), ("slip", slip)) if hit]
+    result["pattern"] = found[0] if len(found) == 1 else "unclear"
     return result
 
 
@@ -1045,6 +1212,10 @@ class PostFallWatch:
             "descent_s": self.descent["descent_s"],
             "borderline": self.descent["borderline"],
             "type_note": self.descent["reason"],
+            "start_posture": self.descent.get("start_posture"),
+            "v_hip_peak": self.descent.get("v_hip_peak"),
+            "omega_peak": self.descent.get("omega_peak"),
+            "view_quality": self.descent.get("view_quality"),
             "type_final": self.type_final,
             **self.pattern,
             **self.bystander_report(t),

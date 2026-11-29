@@ -244,7 +244,8 @@ class ReplayHarnessTest(unittest.TestCase):
         self.assertEqual(fall["kp_conf_p50"], "0.750")
         all_frames = np.percentile(cache["keypoints_conf"].astype(np.float64), 10)
         self.assertNotEqual(fall["kp_conf_p10"], f"{all_frames:.3f}")  # dropped frames not counted
-        self.assertEqual((fall["v_hip_peak"], fall["view_quality"]), ("", ""))  # until Phase 3
+        self.assertGreater(float(fall["v_hip_peak"]), 1.25)  # Phase 3: a sudden fall's hip speed
+        self.assertEqual(fall["view_quality"], "side_on")    # the stick figures are seen in profile
         self.assertIn(fall["initial_priority"], ("critical", "urgent", "check"))
         self.assertIn(fall["max_priority"], ("critical", "urgent", "check"))
         self.assertGreater(float(fall["longest_still_s"]), 1.0)

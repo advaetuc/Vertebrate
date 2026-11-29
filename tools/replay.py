@@ -24,7 +24,7 @@ Columns (the person-fall columns describe the FIRST fall confirmed in the clip):
     clip, expected_label, expected_people  labels (blank when not given)
     confirmed           true when any person was confirmed fallen
     fall_type, descent_s, pattern          last report of that first fall
-    v_hip_peak, view_quality               blank until a later phase adds them
+    v_hip_peak, view_quality               from that report (Phase 3; blank if unknown)
     initial_priority    priority when the fall type settled (type_final), the
                         moment today's first caregiver alert goes out
     max_priority        highest priority the fall reached, Recovered excluded
