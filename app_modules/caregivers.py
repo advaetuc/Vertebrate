@@ -1,11 +1,12 @@
 """Caregiver alerts via Discord: notifier, message builder and setup dialog."""
 from .common import *  # shared Qt imports, constants, and helpers
+from .fallanalysis import PATTERN_TEXT, PRIORITY_STYLE, fall_type_text, pattern_detail
 
 # ---------------------------------------------------------------------------
 # Caregiver alerts via Discord
 # ---------------------------------------------------------------------------
-# Posts a message to a Discord channel when a fall is confirmed, when the alarm
-# rings and when the fall ends. Two ways to connect, both plain HTTPS with the
+# Posts ONE message per person per fall (Fall Engine v2 Phase 5; the timing is
+# decided by notifypolicy.NotifyPlanner). Two ways to connect, both plain HTTPS with the
 # standard library (no Discord package), identical on Windows and macOS:
 #   webhook - a channel webhook URL (Channel settings > Integrations > Webhooks)
 #   bot     - a bot token + channel ID (the bot needs "Send Messages" there)
@@ -236,6 +237,45 @@ def caregiver_embed(kind: str, device: str, title: str, description: str, locati
     }
 
 
+def notification_embed(notification, device: str, person_id: int, location=None, *,
+                       nearby=(), helpers=(), no_response: bool = False) -> dict:
+    """The one Discord embed for a person-fall: '<emoji> <LABEL> — <what> —
+    Person #N' with Outcome, Peak priority, How they fell, People around,
+    Help, Nobody responded, Time down, Siren rang and Location. Text only."""
+    report = notification.report or {}
+    emoji, word, color = PRIORITY_STYLE[notification.priority][:3]
+    pattern = report.get("pattern")
+    if pattern in PATTERN_TEXT:
+        what = PATTERN_TEXT[pattern][0]
+    elif report.get("fall_type") in ("sudden", "gradual"):
+        what = f"{report['fall_type'].capitalize()} fall"
+    else:
+        what = "Fall detected"
+    peak = PRIORITY_STYLE.get(notification.peak_priority, PRIORITY_STYLE[notification.priority])[1].capitalize()
+    others = ", ".join(f"#{i}" for i in sorted(nearby)) or "Nobody seen nearby"
+    help_text = (", ".join(f"#{i}" for i in helpers) + " reached them") if helpers else "Nobody has reached them"
+    fields = [
+        {"name": "Outcome", "value": notification.outcome, "inline": False},
+        {"name": "Peak priority", "value": peak, "inline": True},
+        {"name": "How they fell", "value": fall_type_text(report) or "Fall type unclear", "inline": True},
+        {"name": "People around", "value": others, "inline": True},
+        {"name": "Help", "value": help_text, "inline": True},
+        {"name": "Nobody responded", "value": "Yes: people were nearby but nobody came" if no_response else "No",
+         "inline": True},
+        {"name": "Time down", "value": format_duration(notification.down_s), "inline": True},
+        {"name": "Siren rang", "value": "Yes" if notification.siren_rang else "No", "inline": True},
+    ]
+    description = f"**{notification.outcome}** — Person #{person_id} on **{device}**."
+    if pattern in PATTERN_TEXT:
+        signs = pattern_detail(report)
+        description += (f"\nWhat it may mean: {PATTERN_TEXT[pattern][1]}." + (f" Signs: {signs}" if signs else "")
+                        + "\n_Pattern from camera analysis — not a medical diagnosis._")
+    if notification.priority in ("urgent", "critical"):
+        description += "\nPlease check on them now."
+    return caregiver_embed(notification.priority, device, f"{emoji} {word} — {what} — Person #{person_id}",
+                           description, location, fields, color)
+
+
 class CaregiverDialog(QDialog):
     """Set up Discord caregiver alerts: connection, who to ping, which events."""
 
@@ -262,9 +302,11 @@ class CaregiverDialog(QDialog):
         scroll.setWidget(body)
         outer.addWidget(scroll, 1)
         layout.addWidget(make_label(
-            "Post a message to a Discord channel when a fall is detected, when the alarm rings and when "
-            "the fall ends. Messages include this device’s name, times and location — "
-            "never images or video. Needs an internet connection; the alarm on this device works without one.",
+            "Post one message to a Discord channel for each person who falls: Critical at once (or after "
+            "10 s for a collapse or hand to chest), Urgent when the siren rings (or after 30 s with the siren "
+            "off), otherwise Check or Recovered when the fall ends. Messages include this device’s name, times "
+            "and location — never images or video. Needs an internet connection; the alarm on this device "
+            "works without one.",
             13, obj="muted", wrap=True))
 
         self.enabled = QCheckBox("Send caregiver alerts")
@@ -324,14 +366,16 @@ class CaregiverDialog(QDialog):
         self.on_critical.setEnabled(False)
         layout.addWidget(self.on_critical)
         layout.addWidget(make_label(
-            "The separate critical alert covers no movement. Collapse and hand-near-chest estimates "
-            "appear in fall messages when those messages are enabled.", 12, obj="muted", wrap=True))
+            "Every fall now sends exactly one message, so there are no separate fall, alarm or "
+            "fall-ended messages to choose. Urgent and Critical messages ping; Check and Recovered do not.",
+            12, obj="muted", wrap=True))
+        # Kept (hidden) so saved settings keep their keys; one message per fall replaces them.
         self.on_fall = QCheckBox("A fall is detected")
         self.on_alarm = QCheckBox("The local alarm rings")
         self.on_end = QCheckBox("The fall ends (person up, silenced or camera stopped)")
         for box, key in ((self.on_fall, "on_fall"), (self.on_alarm, "on_alarm"), (self.on_end, "on_end")):
             box.setChecked(config[key])
-            layout.addWidget(box)
+            box.setVisible(False)
         layout.addStretch()
 
         self.status = make_label("", 13, obj="muted", wrap=True)

@@ -362,9 +362,14 @@ In `show_frame()`, `MainWindow` stores the reports (`_aftermath`), feeds the
 alert state to `FallLog.update()`, then `FallLog.note_aftermath()`, which
 records types, priority, movement and helpers for the people in the ongoing
 event and returns one-shot changes: `critical`, `moving_again`, `helper`,
-`no_response`. The first Discord alert of a fall waits in `_start_pending` until
-everyone's type is final or 1.5 s has passed; any other message flushes it
-first. `FallLog.priority_now()` drives the banner colour and title, and the
+`no_response` (used only to refresh the log; they no longer send messages).
+`check_alarm()` (every frame and every 250 ms) then steps one
+`notifypolicy.NotifyPlanner` per person in the event (`_planners`) with a
+`NotifySnapshot` built from that person's report (`priority`,
+`critical_basis`, `posture_now`, `down_s`), the alarm delay and whether the
+siren rang; the fall's end (`show_frame()`) and `camera_finished()`
+(`stop_reason`) give each planner a last step. `MainWindow` holds no policy:
+it sends whatever `Notification` a planner returns. `FallLog.priority_now()` drives the banner colour and title, and the
 Cases priority ladder. A fall ends "Got up" when someone in it recovered and nobody is
 lying still.
 
@@ -533,23 +538,38 @@ the `result` signal to the sidebar card, and every alert prints a
 `[caregivers] …` line to stderr. On close the app waits at most 3 s for queued
 alerts.
 
-Messages (`MainWindow`), each an embed in the priority colour unless noted:
+Messages (Fall Engine v2 Phase 5): exactly **one** per person per fall
+(`(FallLog event, person ID)`), decided by the pure, clock-injected
+`notifypolicy.NotifyPlanner` and built by `caregivers.notification_embed()`.
+Nothing is sent at confirmation, and nothing after the one message (latch).
+Evaluation order: already sent; monitoring stopped; fall ended; critical;
+siren time; wait. The planner stores the last snapshot every step, so the end
+uses the stored `posture_now` after the watch expires (`END_GRACE_S`).
 
-| Kind | When | Title example | Ping |
+| Priority when evaluated | When the one message is sent | Label | Ping |
 |---|---|---|---|
-| `fall` | First alert, up to 1.5 s after confirmation | "🟠 URGENT — Possible slip — Person #2" + fields Priority, How they fell, People around, What it may mean, Signs, Note | Yes |
-| `critical` | First time someone lies still 15 s | "🔴 CRITICAL — Person #2 not moving" | Yes |
-| `fall` | Moving again after critical | "🟠 Update — Person #2 moving again" | No |
-| `fall` | Someone reaches them | "🟡 Someone is with them — Person #2" | No |
-| `fall` | Nearby 20 s, nobody came | "🟠 Nobody has responded — Person #2" | Yes |
-| `alarm` | Siren starts | "🚨 EMERGENCY — Person #2 still down" (red) | Yes |
-| `end` | Fall ends | "🟢 Recovered — Person #2 got up" or "✅ Fall ended — Person #2", with duration, how they fell, highest priority, after the fall, help | No |
+| `critical`, basis `stillness` | At once (the 15 s of stillness was the wait) | Critical | Yes |
+| `critical`, basis `kinetics` | After `NOTIFY_CRITICAL_KINETIC_HOLD_S` (10 s) of staying critical; cancelled if it drops, restarted if it comes back | Critical | Yes |
+| `urgent` | When the siren rings, or after `NOTIFY_DOWN_CAP_S` (30 s) down with the siren Off | Urgent | Yes |
+| `check` | When the fall ends; promoted to Urgent if still down at siren time | Check | No |
+| Fall ends first | Standing (`posture_now == "standing"`) | Recovered | No |
+| Fall ends first | Sitting, lying or unknown (never Recovered) | Check | No |
+| Camera stop / error / app close first | At once, outcome "Monitoring stopped, outcome unknown" | Urgent (Critical if critical) | Yes |
+
+The embed: title `<emoji> <LABEL> — <pattern or fall type> — Person #N`
+(priority colour); fields Outcome (e.g. "Got up after 25 s", "Not moving for
+16 s", "Still down when the siren rang"), Peak priority, How they fell, People
+around, Help, Nobody responded, Time down, Siren rang, Location with a Google
+Maps link; the description adds what a pattern may mean and the "not a
+diagnosis" note. The notifier `kind` is the priority (`critical`, `urgent`,
+`check`, `recovered`), which the sidebar receipt shows. The dialog's per-event
+checkboxes are hidden (their saved keys are kept). A failed send is not
+resent (three attempts, then the receipt shows Failed).
 
 `allowed_mentions` only allows the ping the user configured. Settings are
 stored with `QSettings` group `caregivers`. If
 `runtime/config/discord_webhook.txt` holds a valid webhook URL,
-`load_caregiver_config()` returns a **fixed** config: always enabled, all
-events, no ping; the sidebar button then sends a test message.
+`load_caregiver_config()` returns a **fixed** config: always enabled, no ping; the sidebar button then sends a test message.
 
 ### Location watermark
 
@@ -591,7 +611,8 @@ Vertebrate/
 │   ├── motion.py                  # Saved motion preference and one-shot transitions
 │   ├── falllog.py                 # FallLog: events, CSV, clear()
 │   ├── falllogdialog.py           # Fall log window, Clear log
-│   ├── caregivers.py              # Discord notifier and setup dialog
+│   ├── caregivers.py              # Discord notifier, one-message embed and setup dialog
+│   ├── notifypolicy.py            # NotifyPlanner: one caregiver message per person-fall (no Qt)
 │   ├── diagnostics.py             # Worker timing sparkline and motion toggle
 │   ├── focusrail.py               # Compact camera, case, alarm and log controls
 │   ├── locationfeed.py            # GPS receiver / OS location
@@ -777,15 +798,20 @@ Automated tests use `unittest` and need no camera:
 | `tests/test_stillness_v2.py` | 9 | Jittery still person (5 px at 40/80/160 px torsos) reaches critical; clean timing unchanged at 15/30 fps; jitter floor; 0.2 s twitch keeps counting; 1.2 s movement and a 0.35 core shift reset; moved after critical; low-confidence limb wobble ignored; report keys |
 | `tests/test_kinematics_v2.py` | 16 | `kinematics.py` units; 240-run synthetic matrix (collapse, slip, trip, sit-down, controlled × 0/45/90° × 15/30 fps × 8 seeds) with no confident wrong label; side-on slip 16/16; front-on trip never collapse; phone at chest is not `chest`, slumping is. Helper: `tests/synthetic_falls.py`. Takes about 1-2 minutes |
 | `tests/test_tracking_v2.py` | 12 | Transient detections never bystanders, 3-frame bystanders counted, tentative streaks; one ID through a 0.3 s fall with a 2-frame dropout at 15/30 fps; no swap 1.0-1.5 torso lengths apart; widened gate (one-to-one, size, standing excluded); keypoint confidence masking |
+| `tests/test_notify_policy.py` | 19 | Phase 5 planner (pure, injected clock): one send per person-fall in every scenario; end outcomes (standing Recovered, sitting / lying / unknown Check, stored posture after the watch expires); Urgent at the siren and at the 30 s cap; Urgent ending early; kinetic Critical after 10 s with cancel, restart and `critical_basis` None during the dwell; stillness Critical at once; Check promoted at the siren; camera stop; two people; never Recovered on unknown |
+| `tests/test_notify_window.py` | 1 | Offscreen `MainWindow` with a stub notifier: fall confirmation sends nothing; stopping the camera sends one Urgent "outcome unknown" |
 | `tests/test_triage_v2.py` | 19 | Phase 4 priority rules and constants; purity (deterministic, input unchanged); `critical_basis`; exhaustive monotonic safety property (over 50 000 field replacements); unknown flags never open Check; downgrade dwell (immediate upgrades and recovered, 1.5 s hold, reset on re-escalation, held in the live report); `posture_now` lying / sitting / unknown / standing; a 0.4 s stir after critical is not `moved_after_critical` |
-| **Total** | **116** | |
+| **Total** | **136** | |
 
-The original 48 tests passed on macOS on 29 Nov 2026 using real PySide6. The 68
+The original 48 tests passed on macOS on 29 Nov 2026 using real PySide6. The 88
 Fall Engine v2 tests (`test_replay_harness.py`, `test_tracking_v2.py`,
-`test_stillness_v2.py`, `test_kinematics_v2.py`, `test_triage_v2.py`) have not
-yet been run with the project's macOS environment; they passed in a Linux
-sandbox with a stand-in for PySide6, together with `test_fall_analysis.py` and
-`test_fall_log.py`.
+`test_stillness_v2.py`, `test_kinematics_v2.py`, `test_triage_v2.py`,
+`test_notify_policy.py`, `test_notify_window.py`) have not yet been run with
+the project's macOS environment; all but `test_notify_window.py` (needs real
+PySide6) passed in a Linux sandbox with a stand-in for PySide6, together with
+`test_fall_analysis.py` and `test_fall_log.py`. After Phase 5 the Qt test
+modules (`test_ui_*`, `test_frame_signal.py`, `test_notify_window.py`) have not
+been run at all.
 The Case Desk checks run offscreen with simulated signals and isolated log
 and settings files. Bytecode compilation also passed with
 `.venv/bin/python -m compileall -q app.py app_modules tests`.

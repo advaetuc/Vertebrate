@@ -7,13 +7,13 @@ from .alarmring import AlarmRing
 from .alarmsound import AlarmSound
 from .camerathread import CameraThread
 from .caregivers import (
-    CaregiverDialog, DiscordNotifier, caregiver_config_problem, caregiver_embed,
+    CaregiverDialog, DiscordNotifier, caregiver_config_problem, caregiver_embed, notification_embed,
 )
 from .casepanel import CasePanel
 from .diagnostics import DiagnosticsPopover
-from .fallanalysis import (HISTORY_SECONDS, PATTERN_TEXT, PRIORITY_STYLE, TYPE_SETTLE_S, fall_type_text,
-                           pattern_detail)
+from .fallanalysis import HISTORY_SECONDS, PRIORITY_STYLE
 from .falllog import FallLog
+from .notifypolicy import NotifyPlanner, NotifySnapshot
 from .falllogdialog import FallLogDialog
 from .focusrail import FocusRail
 from .locationfeed import LocationFeed
@@ -132,8 +132,7 @@ class MainWindow(QMainWindow):
         self._leader_id = 0  # person closest to a confirmed fall (0 = none)
         self._evidence = 0   # that person's fallen-posture frames so far (0..CONSECUTIVE_FRAMES)
         self._aftermath = {}  # {person ID: post-fall report} from the camera thread
-        self._start_pending = None  # monotonic time a fall started; its first Discord alert waits
-                                    # (up to TYPE_SETTLE_S) until sudden/gradual is measured
+        self._planners: dict[int, NotifyPlanner] = {}  # one per person in the ongoing fall (notifypolicy)
         self._frame_times = deque(maxlen=30)
         self._detect_fps = None  # frames the detector processes per second (camera thread)
         self._falls_today = 0
@@ -798,7 +797,7 @@ class MainWindow(QMainWindow):
         self._detect_fps = None
         self._people = 0
         self._leader_id = 0
-        self._start_pending = None
+        self._planners = {}
         self._aftermath = {}
         self._evidence = 0
         self.start_button.setEnabled(False)
@@ -839,28 +838,17 @@ class MainWindow(QMainWindow):
             self._aftermath = aftermath
             self._evidence = evidence
             was_falling = self.fall_log.current is not None
+            ending = self._event_context() if was_falling else None
             if self.fall_log.update(is_fallen, self.location.current_fix(), confirmed_ids):
                 self.log_changed()
                 if not was_falling and self.fall_log.current is not None:
-                    self._start_pending = time.monotonic()
+                    self._planners = {}  # a new fall: nothing sent for anyone yet
                 elif was_falling and self.fall_log.current is None:
-                    self.notify_fall_ended()
-            changes = self.fall_log.note_aftermath(aftermath)
-            if self._start_pending is not None and (
-                    self.fall_log.types_final() or time.monotonic() - self._start_pending >= TYPE_SETTLE_S):
-                self._flush_start()
-            for change in changes:
-                if change == "critical":
-                    self.notify_no_movement()
-                    self.log_changed()
-                elif change == "moving_again":
-                    self.notify_moving_again()
-                elif change == "helper":
-                    self.notify_helper()
-                    self.log_changed()
-                elif change == "no_response":
-                    self.notify_no_response()
-            self.check_alarm()
+                    self._finish_planners(None, ending)
+            # Caregivers get one message per person-fall (notifypolicy), not one per change.
+            if {"critical", "helper"} & set(self.fall_log.note_aftermath(aftermath)):
+                self.log_changed()
+            self.check_alarm()  # also steps the notification planners
             # An ongoing fall event (including its 2 s grace) keeps the fall state,
             # so the banner does not flicker on single missed frames.
             if self.alarm.ringing:
@@ -906,9 +894,10 @@ class MainWindow(QMainWindow):
         self.stop_alarm()
         # A fall still in progress ends here; record why.
         reason = f"Error: {self._error}" if self._error else ("App closed" if self._closing else "Camera stopped")
+        if self.fall_log.current is not None:
+            self._finish_planners(reason, self._event_context())  # outcome unknown, never Recovered
         if self.fall_log.close_event(reason):
             self.log_changed()
-            self.notify_fall_ended()
         self.location.stop()
         worker = self.worker
         self.worker = None
@@ -917,7 +906,7 @@ class MainWindow(QMainWindow):
         self._stopping = False
         self._people = 0
         self._leader_id = 0
-        self._start_pending = None
+        self._planners = {}
         self._aftermath = {}
         self._frame_times.clear()
         self._detect_fps = None
@@ -954,12 +943,12 @@ class MainWindow(QMainWindow):
                 and self.fall_log.ongoing_seconds() >= delay):
             self.fall_log.mark_alarm(delay)
             self.alarm.start()
-            self.notify_alarm()
             self.set_state("alarm")
             self.silence_button.setFocus()  # Space/Enter silences it
             self.raise_()
             self.activateWindow()
             self.log_changed()
+        self._step_planners()
 
     @Slot()
     def silence_alarm(self):
@@ -1014,190 +1003,59 @@ class MainWindow(QMainWindow):
     # -- caregiver alerts ----------------------------------------------------
     def _send_caregiver(self, kind: str, title: str, description: str, location, mention: bool,
                         extra_fields=None, priority: str | None = None) -> None:
-        if kind != "test":
-            self._flush_start()  # the first fall alert always goes out first
         color = PRIORITY_STYLE[priority][2] if priority in PRIORITY_STYLE else None
         embed = caregiver_embed(kind, self.fall_log.device, title, description, location, extra_fields, color)
         if self.notifier.send(kind, embed, mention):
             self._record_notice(kind)
 
-    def _flush_start(self) -> None:
-        """Send the first alert of the ongoing fall if it is still waiting."""
-        if self._start_pending is None:
-            return
-        self._start_pending = None
-        if self.fall_log.current is not None:
-            self.notify_fall_started()
-
-    def _type_text(self) -> str:
-        """'Sudden fall (down in 0.6 s)' for the first person in the ongoing fall."""
-        current = self.fall_log.current
-        if current is None:
-            return ""
-        for pid in sorted(current["people"]):
-            if pid in self._aftermath:
-                return fall_type_text(self._aftermath[pid])
-        return ""
-
-    def _first_report(self) -> dict:
+    # One notification per person-fall: MainWindow only builds snapshots and
+    # sends what NotifyPlanner returns; the policy lives in notifypolicy.py.
+    def _event_context(self) -> dict:
+        """Facts about the ongoing fall that outlive it (read before FallLog ends it)."""
         current = self.fall_log.current
         if current is None:
             return {}
-        return next((self._aftermath[pid] for pid in sorted(current["people"]) if pid in self._aftermath), {})
+        return {"people": set(current["people"]), "location": current["location"],
+                "siren_rang": current["alarm_rang"] is not None, "nearby": set(current["nearby"]),
+                "helpers": list(current["helpers"]), "no_response": bool(current["no_response"]),
+                "event_s": self.fall_log.ongoing_seconds()}
 
-    def _what(self) -> str:
-        """Headline for the ongoing fall: 'Collapse', 'Possible slip', 'Sudden fall', 'Fall detected'."""
-        report = self._first_report()
-        if report.get("pattern") in PATTERN_TEXT:
-            return PATTERN_TEXT[report["pattern"]][0]
-        if report.get("fall_type") in ("sudden", "gradual"):
-            return f"{report['fall_type'].capitalize()} fall"
-        return "Fall detected"
+    def _snapshot(self, pid: int, context: dict, *, fall_active: bool = True,
+                  stop_reason: str | None = None) -> NotifySnapshot:
+        report = self._aftermath.get(pid) or {}
+        return NotifySnapshot(
+            priority=report.get("priority"), critical_basis=report.get("critical_basis"),
+            posture_now=report.get("posture_now"), fall_active=fall_active,
+            down_s=float(report.get("down_s") or context.get("event_s", 0.0)),
+            siren_delay_s=float(self.alarm_delay.value()), siren_rang=context.get("siren_rang", False),
+            stop_reason=stop_reason, report=dict(report))
 
-    def _pattern_fields(self, note: bool = True) -> list:
-        """'What it may mean' and 'Signs' fields when a pattern was recognised."""
-        report = self._first_report()
-        if report.get("pattern") not in PATTERN_TEXT:
-            return []
-        fields = [{"name": "What it may mean", "value": PATTERN_TEXT[report["pattern"]][1].capitalize(),
-                   "inline": False}]
-        signs = pattern_detail(report)
-        if signs:
-            fields.append({"name": "Signs", "value": signs, "inline": False})
-        if note:
-            fields.append({"name": "Note", "value": "Pattern from camera analysis — not a medical diagnosis.",
-                           "inline": False})
-        return fields
+    def _step_planners(self) -> None:
+        context = self._event_context()
+        now = time.monotonic()
+        for pid in sorted(context.get("people", ())):
+            planner = self._planners.setdefault(pid, NotifyPlanner(pid))
+            self._deliver(pid, planner.step(now, self._snapshot(pid, context)), context)
 
-    def _priority_title(self, priority: str, what: str) -> str:
-        emoji, word = PRIORITY_STYLE[priority][:2]
-        return f"{emoji} {word} — {what} — {self._who()}"
+    def _finish_planners(self, stop_reason: str | None, context: dict | None) -> None:
+        """The fall ended (stop_reason None) or monitoring stopped: anyone not yet
+        notified gets their one message now."""
+        context = context or {}
+        now = time.monotonic()
+        for pid in sorted(context.get("people", ())):
+            planner = self._planners.setdefault(pid, NotifyPlanner(pid))
+            snapshot = self._snapshot(pid, context, fall_active=False, stop_reason=stop_reason)
+            self._deliver(pid, planner.step(now, snapshot), context)
+        self._planners = {}
 
-    def notify_fall_started(self) -> None:
-        current = self.fall_log.current
-        delay = self.alarm_delay.value()
-        when = current["start"].strftime("%H:%M:%S on %d %b %Y")
-        follow = (f"The alarm will ring in {format_duration(delay)} if they stay down." if delay
-                  else "The alarm on the device is off.")
-        help_text = self._help_text()
-        priority = self.fall_log.priority_now()
-        kind = self._type_text()
-        what = self._what()
-        fields = [{"name": "Priority", "value": PRIORITY_STYLE[priority][1].capitalize(), "inline": True},
-                  {"name": "How they fell", "value": kind or "Fall type unclear", "inline": True}]
-        if help_text:
-            fields.append({"name": "People around", "value": help_text, "inline": True})
-        fields += self._pattern_fields()
-        pattern = self._first_report().get("pattern")
-        if pattern == "collapse":
-            follow = "They did not try to break the fall — please check on them immediately. " + follow
-        elif pattern == "chest":
-            follow = ("They held a hand to their chest before going down — please check on them immediately "
-                      "and be ready to call emergency services. " + follow)
-        elif pattern == "unsteady":
-            follow = "They looked unsteady before going down. " + follow
-        self._send_caregiver(
-            "fall", self._priority_title(priority, what),
-            f"A fall was detected on **{self.fall_log.device}** at {when}. " + follow,
-            current["location"], mention=True, extra_fields=fields, priority=priority)
-
-    def notify_alarm(self) -> None:
-        current = self.fall_log.current
-        if current is None:
+    def _deliver(self, pid: int, notification, context: dict) -> None:
+        if notification is None:
             return
-        self._send_caregiver(
-            "alarm", f"🚨 EMERGENCY — {self._who()} still down",
-            f"Down for **{format_duration(self.fall_log.ongoing_seconds())}** on **{self.fall_log.device}**. "
-            + (f"{self._help_text()} " if self._help_text() else "")
-            + "The siren is ringing. Please check on them now.",
-            current["location"], mention=True)
-
-    def notify_no_movement(self) -> None:
-        current = self.fall_log.current
-        still = self.fall_log.still_people()
-        if current is None or not still:
-            return
-        report = self._aftermath.get(still[0], {})
-        self._send_caregiver(
-            "critical", f"🔴 CRITICAL — {people_text(still)} not moving",
-            f"{people_text(still)} fell and has **not moved for {format_duration(report.get('still_s', 0))}** "
-            f"on **{self.fall_log.device}** (down for {format_duration(self.fall_log.ongoing_seconds())}). "
-            "They may be unconscious. " + (f"**{self._help_text()}** " if self._help_text() else "")
-            + "Please check on them immediately or call emergency services.",
-            current["location"], mention=True,
-            extra_fields=[{"name": "How they fell", "value": self._type_text() or "Fall type unclear",
-                           "inline": True}] + self._pattern_fields(note=False) + [
-                          {"name": "Note", "value": "Movement judged from camera analysis — not a medical "
-                                                     "diagnosis.", "inline": False}],
-            priority="critical")
-
-    def notify_moving_again(self) -> None:
-        current = self.fall_log.current
-        if current is None:
-            return
-        self._send_caregiver(
-            "fall", f"🟠 Update — {self._who()} moving again",
-            f"After lying still, {self._who().lower()} is moving again on **{self.fall_log.device}**, "
-            f"but is still down ({format_duration(self.fall_log.ongoing_seconds())}). Please still check on them.",
-            current["location"], mention=False, priority=self.fall_log.priority_now())
-
-    def notify_helper(self) -> None:
-        current = self.fall_log.current
-        if current is None or not current["helpers"]:
-            return
-        helper = f"#{current['helpers'][0]}"
-        after = current["help_after"]
-        self._send_caregiver(
-            "fall", f"🟡 Someone is with them — {self._who()}",
-            f"Person {helper} reached {self._who().lower()} on **{self.fall_log.device}**"
-            + (f" {format_duration(after)} after the fall" if after is not None else "")
-            + ". The alert stays on until they are back on their feet.",
-            current["location"], mention=False, priority=self.fall_log.priority_now())
-
-    def notify_no_response(self) -> None:
-        current = self.fall_log.current
-        if current is None:
-            return
-        nearby = ", ".join(f"#{i}" for i in sorted(current["nearby"]))
-        self._send_caregiver(
-            "fall", f"🟠 Nobody has responded — {self._who()}",
-            f"{nearby or 'People'} {'has' if len(current['nearby']) == 1 else 'have'} been near "
-            f"{self._who().lower()} on **{self.fall_log.device}** but nobody has gone to them "
-            f"(down for {format_duration(self.fall_log.ongoing_seconds())}). They may not have noticed — "
-            "please check on them.",
-            current["location"], mention=True, priority=self.fall_log.priority_now())
-
-    def notify_fall_ended(self) -> None:
-        row = self.fall_log.last_finished
-        if row is None:
-            return
-        extra = [{"name": "Ended by", "value": row["ended_by"], "inline": True},
-                 {"name": "Duration", "value": row["duration"], "inline": True}]
-        if row.get("alarm_rang_at"):
-            alarm = f"Rang {row['alarm_rang_at'][-8:]}"
-            if row.get("alarm_silenced_at"):
-                alarm += f", silenced {row['alarm_silenced_at'][-8:]}"
-            extra.append({"name": "Alarm", "value": alarm, "inline": True})
-        if row.get("fall_type"):
-            extra.append({"name": "How they fell", "value": FallLog.type_text(row), "inline": True})
-        if row.get("priority"):
-            extra.append({"name": "Highest priority", "value": row["priority"].capitalize(), "inline": True})
-        if row.get("after_fall"):
-            extra.append({"name": "After the fall", "value": row["after_fall"], "inline": True})
-            extra.append({"name": "Help", "value": FallLog.help_text(row), "inline": True})
-        if row["ended_by"] == "Got up":
-            self._send_caregiver(
-                "end", f"🟢 Recovered — {people_text(row.get('people', []))} got up",
-                f"{people_text(row.get('people', []))} got up again on **{self.fall_log.device}** after being "
-                f"down for {row['duration']} ({row['fall_detected_at'][-8:]}–{row['ended_at'][-8:]}). "
-                "No further alert for this fall.",
-                row["location"], mention=False, extra_fields=extra, priority="recovered")
-            return
-        self._send_caregiver(
-            "end", f"✅ Fall ended — {people_text(row.get('people', []))}",
-            f"{people_text(row.get('people', []))} was down for {row['duration']} on **{self.fall_log.device}** "
-            f"({row['fall_detected_at'][-8:]}–{row['ended_at'][-8:]}).",
-            row["location"], mention=False, extra_fields=extra)
+        embed = notification_embed(notification, self.fall_log.device, pid, context.get("location"),
+                                   nearby=context.get("nearby", ()), helpers=context.get("helpers", ()),
+                                   no_response=context.get("no_response", False))
+        if self.notifier.send(notification.priority, embed, notification.ping):
+            self._record_notice(notification.priority)
 
     @Slot(str, bool, str)
     def notification_result(self, kind, delivered, detail):
@@ -1216,10 +1074,7 @@ class MainWindow(QMainWindow):
             via = "fixed channel" if fixed else ("bot" if config["mode"] == "bot" else "webhook")
             self.care_status.setText(f"Discord · on ({via})")
             set_label_color(self.care_status, OK)
-            events = ["critical alerts"]
-            events.extend(name for key, name in (("on_fall", "falls"), ("on_alarm", "alarms"),
-                                                 ("on_end", "fall endings")) if config[key])
-            self.care_detail.setText("Sends: " + ", ".join(events))
+            self.care_detail.setText("Sends: one message per person per fall")
             self.care_button.setText("Send test message" if fixed else "Discord settings…")
             summary = "Discord on"
         else:

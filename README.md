@@ -192,12 +192,25 @@ this device; to also reach people elsewhere, set up caregiver alerts.
 
 ### Caregiver alerts (Discord)
 
-The app can post to a Discord channel when a fall is detected, when someone
-lies still (Critical), when they move again, when someone reaches them, when
-nobody nearby responds, when the alarm rings and when the fall ends or they get
-up. Each message names the person (`#2`) and carries the priority colour, how
-they fell, who is around, the time, how long they have been down and the
-location with a Google Maps link. No images or video are ever sent.
+The app posts **one** Discord message per person per fall, at the moment it is
+accurate and useful (nothing is sent when the fall is first confirmed, and
+nothing after the one message):
+
+| Situation | When the message is sent | Label | Ping |
+|---|---|---|---|
+| Lying still 15 s | At once | 🔴 Critical | Yes |
+| Collapse (still 4 s) or hand to chest (still 8 s) | After staying Critical for 10 s more | 🔴 Critical | Yes |
+| Urgent fall, still down | When the siren rings (or after 30 s if the siren is Off) | 🟠 Urgent | Yes |
+| Slow, controlled fall, still down at siren time | Then | 🟠 Urgent | Yes |
+| The fall ends first | When it ends: got up = 🟢 Recovered; sitting, lying or out of view = 🟡 Check (never Recovered) | Recovered / Check | No |
+| Camera stopped, error or app closed first | At once: "Monitoring stopped, outcome unknown" | 🟠 Urgent (🔴 if Critical) | Yes |
+
+The message is titled like "🔴 CRITICAL — Collapse — Person #2" in the
+priority colour, with *Outcome* (e.g. "Got up after 25 s", "Not moving for
+16 s", "Still down when the siren rang"), *Peak priority*, *How they fell*,
+*People around*, *Help*, *Nobody responded*, *Time down*, *Siren rang* and the
+location with a Google Maps link. No images or video are ever sent. If the
+send fails after three attempts it is not resent (the sidebar shows Failed).
 
 Expand **Caregiver alerts** to see the latest timestamped send receipt.
 
@@ -210,16 +223,15 @@ Expand **Caregiver alerts** to see the latest timestamped send receipt.
      on Developer Mode in Discord, right-click the channel › *Copy Channel ID*.
 3. In Vertebrate, open **Set up Discord…** in the sidebar's **Caregiver alerts**
    card, tick **Send caregiver alerts**, paste the webhook URL (or token and
-   channel ID), optionally add a ping such as `@here` or `<@&role-id>`, choose
-   which events to send, press **Send test message**, then **Save**.
+   channel ID), optionally add a ping such as `@here` or `<@&role-id>`, press
+   **Send test message**, then **Save**.
 
 **Fixed channel (current setup).** If `runtime/config/discord_webhook.txt`
-holds a webhook URL, alerts are always on and go to that channel for every
-event, with no ping; the sidebar button becomes **Send test message**. To
+holds a webhook URL, alerts are always on and go to that channel, with no ping; the sidebar button becomes **Send test message**. To
 change the channel, replace the URL in that file and restart the app; delete
 the file to go back to the in-app setup. `runtime/` is Git-ignored, so the URL
 is never pushed. Each alert's result is also printed in the terminal, e.g.
-`[caregivers] fall alert delivered`.
+`[caregivers] urgent alert delivered`.
 
 The in-app settings are saved on this computer only, never in the project folder or
 Git. Keep the webhook URL and bot token private: anyone with them can post to
@@ -237,12 +249,11 @@ Once a person's fall is confirmed, Vertebrate keeps watching that person:
 - **No movement** — the person lies still for **15 seconds** (counted only
   while they are visible). Twitches do not restart the count; it restarts only
   after 1.2 s of movement or a clear shift of the body. The banner turns red ("No movement — person #2 lying
-  still"), the label shows `- NO MOVEMENT 16 s`, and caregivers get a
-  🔴 **CRITICAL** Discord alert with a ping. If they move again later, a
-  🟠 "moving again" update follows.
+  still"), the label shows `- NO MOVEMENT 16 s`, and caregivers get their one
+  🔴 **CRITICAL** message with a ping (if nothing was sent for them yet).
 - **Got up** — they stand for a second with their hips clearly back up. The
-  fall ends with "Got up", and caregivers get a 🟢 **Recovered** message
-  instead of "Fall ended".
+  fall ends with "Got up"; if caregivers have not had a message yet, it is a
+  🟢 **Recovered** one. Sitting, lying or out of view at the end is 🟡 **Check**.
 
 The fall log has three new columns — *After the fall* (e.g. "Got up after
 25 s", "No movement for 18 s"), *longest still seconds* and the time of the
@@ -280,10 +291,8 @@ Anything uncertain counts as Urgent, never Check. When the priority goes
 down (for example the person moves again), the lower one must last 1.5 s
 before it is shown, so the banner does not flicker; going up is immediate.
 
-The first Discord alert waits up to 1.5 s after the fall is confirmed so it can
-say how the person fell, e.g. "🟠 URGENT — Sudden fall — Person #2", with
-*Priority*, *How they fell* and *People around* fields. It is sent at once if
-anything else needs to go out first. The fall log adds *fall type*, *descent
+The priority decides when the one caregiver message goes out (see *Caregiver
+alerts*). The fall log adds *fall type*, *descent
 seconds* and the *highest priority* the fall reached; the Fall log window shows
 *Priority* and *Type*. Priority does not change the siren, which follows the
 alarm delay you set.
@@ -341,11 +350,11 @@ While someone is down, Vertebrate also looks at everyone else in view:
 - **Coming over** — getting at least one torso length closer within 2 seconds.
 - **With them** — within arm's reach for 2 seconds.
 
-The first Discord alert says who is around ("2 people nearby (#1, #3)" or
-"Nobody else nearby"). When someone reaches them, caregivers get a 🟡 "Someone
-is with them" update. If people stay nearby for **20 seconds** and nobody goes
-over, a 🟠 "Nobody has responded" alert follows, with a ping — bystanders may not
-have noticed. Bystanders **never cancel** an alert or the alarm. The video
+The one caregiver message says who is around (*People around*), who reached
+them (*Help*) and whether people stayed nearby for **20 seconds** without
+anyone going over (*Nobody responded*; a fall where that happens is never
+Check). These facts are read when the message is sent; they do not send
+messages of their own. Bystanders **never cancel** an alert or the alarm. The video
 labels show `- going to #2`, `- with #2` or `- near #2`.
 
 A helper kneeling or crouching beside the person is labelled **Helping** and
@@ -391,9 +400,9 @@ reading?** for the signs behind the estimate. After an event ends, the
   `[analysis] #1: sudden (0.52 s), pattern slip [...]; priority urgent; body
   scale 91 px (standing frames); others: #2 3.1 torso lengths away (nearby)`.
   Send this line when reporting a wrong label.
-- **Automated tests** (116 tests, including offscreen Qt GUI tests; the 68
-  Fall Engine v2 replay, tracking, stillness, kinematics and triage tests are
-  new and not yet run on macOS), from the project
+- **Automated tests** (136 tests, including offscreen Qt GUI tests; the 88
+  Fall Engine v2 replay, tracking, stillness, kinematics, triage and
+  notification tests are new and not yet run on macOS), from the project
   folder:
   `.venv/bin/python -m unittest discover -s tests -v` on macOS, or
   `.venv\Scripts\python.exe -m unittest discover -s tests -v` on Windows.

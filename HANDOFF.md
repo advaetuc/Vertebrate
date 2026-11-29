@@ -26,13 +26,14 @@ falls. See [`CONTEXT.md`](CONTEXT.md) for architecture and agent rules and
 | Fall Engine v2 Phase 2 | Core-weighted movement with a jitter floor, 0.35 s time debounce, stillness reset only on 1.2 s or a 0.35 core shift. Not committed; not yet run on macOS or a camera |
 | Fall Engine v2 Phase 3 | `kinematics.py`; partition-complete descent with `v_hip_peak` / `omega_peak` / `view_quality`; ternary patterns (no hands tie-break, front-on abstains); chest needs a lean or slowing walk. Not committed; not yet run on macOS or a camera |
 | Fall Engine v2 Phase 4 | Pure monotonic `priority_of()` (Check only on positive evidence; collapse Critical after 4 s still, chest after 8 s), `critical_basis`, `posture_now`, 1.5 s downgrade dwell in `PostFallWatch`, exhaustive monotonic safety test. Not committed; not yet run on macOS or a camera |
-| Automated checks | The original 48 tests and bytecode compilation passed on macOS. The 68 new Fall Engine v2 tests passed only in a Linux sandbox with a stand-in for PySide6 |
+| Fall Engine v2 Phase 5 | One caregiver message per person-fall: pure `notifypolicy.NotifyPlanner` (Critical at once or after 10 s for kinetics, Urgent at the siren or 30 s cap, Check / Recovered at the end, unknown on camera stop), `notification_embed()`, `MainWindow` wiring; old message kinds and `_start_pending` removed. Not committed; not yet run on macOS, a camera or Discord |
+| Automated checks | The original 48 tests and bytecode compilation passed on macOS. The new Fall Engine v2 tests passed only in a Linux sandbox with a stand-in for PySide6; after Phase 5 no Qt test module (`test_ui_*`, `test_frame_signal.py`, `test_notify_window.py`) has been run |
 
 ## Do these first
 
-1. Run `.venv/bin/python -m unittest discover -s tests -v` (116 tests; the synthetic matrix takes 1-2 minutes),
+1. Run `.venv/bin/python -m unittest discover -s tests -v` (136 tests; the synthetic matrix takes 1-2 minutes),
    `.venv/bin/python -m compileall -q app.py app_modules tests tools` and
-   `git diff --check` on macOS, then commit Phases 0-4.
+   `git diff --check` on macOS, then commit Phases 0-5.
 2. Camera retest: person A stands fully in view, then falls (onto a mat); person
    B stands about two body lengths away. Check A's label
    (`FALL CONFIRMED (<pattern>)`), B's label (`- near #<A>`), the Cases card,
@@ -44,6 +45,7 @@ falls. See [`CONTEXT.md`](CONTEXT.md) for architecture and agent rules and
 
 | When | Change |
 |---|---|
+| 29 Nov | Fall Engine v2 Phase 5: one Discord message per person-fall. New pure `app_modules/notifypolicy.py` (`NotifyPlanner`, `NotifySnapshot`, `Notification`, `NOTIFY_CRITICAL_KINETIC_HOLD_S` 10 s, `NOTIFY_DOWN_CAP_S` 30 s); `caregivers.notification_embed()`; `MainWindow` steps one planner per person from `check_alarm()`, the fall end and `camera_finished()`; removed `_start_pending`, `_flush_start()` and the seven `notify_*` methods; dialog per-event boxes hidden; `tests/test_notify_policy.py` (19) and `tests/test_notify_window.py` (1). |
 | 29 Nov | Fall Engine v2 Phase 4: pure `priority_of()` with positive-evidence Check (unknown flags never benign), `COLLAPSE_STILL_S` 4.0 / `CHEST_STILL_S` 8.0 (the unreachable sudden-chest clause dropped, blueprint §7.3); `critical_basis()`; `posture_now`; `PRIORITY_DWELL_S` 1.5 s downgrade dwell; `moved_after_critical` only on purposeful movement; `tests/test_triage_v2.py` (19 tests) and two Phase 4 keys added to the Phase 2 report-keys test. |
 | 29 Nov | Fall Engine v2 Phase 3: pure-NumPy `app_modules/kinematics.py`; `descent_analysis()` on median-filtered joints with `start_posture`, `v_hip_peak`, `omega_peak`, `view_quality` and a no-gap partition; ternary `fall_pattern()` (50 % crossings, 0.08 s lead, front-on abstention) and `gradual_pattern()` (chest needs a lean or slowing walk); replay fills `v_hip_peak` / `view_quality`; `tests/test_kinematics_v2.py` (16 tests, `tests/synthetic_falls.py`). On the 240-run synthetic matrix: 0 wrong labels (Phase 2 rules: 124). |
 | 29 Nov | Fall Engine v2 Phase 2: `movement_assessment()` (core joints, limbs need two, low-confidence limbs ignored, 2.5× jitter floor); 0.35 s time debounce; honest `still_s` reset only on 1.2 s or a 0.35 core shift; `STILL_CRITICAL_BY_PATTERN`; `tests/test_stillness_v2.py` (9 tests). A 5 px-jitter still person on a 40 px torso now reaches Critical (it never did before). |
@@ -79,7 +81,11 @@ Full list with evidence: *Current known limitations* in `CONTEXT.md`.
 - **Hand to chest held perfectly upright** is no longer Critical (a phone or cup
   looked the same); it needs a lean or a slowing walk.
 - **Collapse and hand-to-chest are Urgent at first** (Phase 4): Critical only
-  after lying still 4 s / 8 s. Phase 5 (one caregiver message per fall) is next.
+  after lying still 4 s / 8 s.
+- **One message per fall** (Phase 5): no follow-up if an Urgent person later
+  becomes Critical (only the siren escalates), and a failed send is not resent.
+  A person still down whose track is lost before any send ends as Check (no
+  ping). Blueprint §7.2.
 - **Tracker ID changes** during fast falls make the type "unclear" (Phase 1
   reduces this in synthetic tests; untested on a camera).
 - **Open decision:** should "no movement for 15 s" or a collapse ring the siren
@@ -91,7 +97,8 @@ Full list with evidence: *Current known limitations* in `CONTEXT.md`.
    then `.venv/bin/python tools/extract_poses.py data/videos/urfd --skip-cam1`
    and `.venv/bin/python tools/replay.py runtime/cache/poses --label-from-name
    --expected-people 1` (writes `runtime/reports/replay.csv`). Then start
-   blueprint Phase 5 (`docs/FALL_ENGINE_BLUEPRINT_FINAL_V2.md`).
+   run the camera retest above with a real Discord channel to see the one
+   message per fall.
 2. Record a few safe staged falls of each kind and check the labels.
 3. Before any demo, check `runtime/logs/performance/`: the slowest frame rate
    should stay above about 8 fps.
