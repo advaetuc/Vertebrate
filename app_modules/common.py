@@ -522,6 +522,8 @@ QFrame#card {{ background: {SURFACE}; border: 1px solid {BORDER_SUBTLE}; border-
 QFrame#tile {{ background: {SURFACE_2}; border: 1px solid {BORDER_SUBTLE}; border-radius: 12px; }}
 QFrame#caseRow {{ background: {SURFACE_2}; border: 1px solid {BORDER_SUBTLE}; border-radius: 8px; }}
 QFrame#diagnostics {{ background: {SURFACE}; border: 1px solid {BORDER_STRONG}; border-radius: 12px; }}
+QFrame#logError {{ background: {SURFACE}; border: 1px solid {BORDER_STRONG};
+                  border-left: 3px solid {DANGER}; border-radius: 8px; }}
 
 QPushButton, QSpinBox, QLineEdit, QComboBox, QCheckBox {{
     color: {TEXT}; border: 1px solid {BORDER_STRONG}; border-radius: 8px; min-height: 34px; }}
@@ -538,6 +540,9 @@ QPushButton#caseLink {{ color: {MUTED}; background: transparent; text-align: lef
 QPushButton#caseLink:!focus {{ border-color: transparent; }}
 QPushButton#caseLink:hover {{ color: {TEXT}; background: {SURFACE_RAISED}; }}
 QPushButton#caseLink:pressed {{ background: {SURFACE_2}; }}
+QPushButton#logFilter {{ border-radius: 16px; padding: 0 12px; }}
+QPushButton#logFilter:checked {{ background: {SURFACE_2}; }}
+QPushButton#logFilter:checked:!focus {{ border-color: {ACCENT}; }}
 QPushButton#step {{ padding: 0px; min-width: 34px; max-width: 34px; min-height: 34px; max-height: 34px;
                    font-size: 18px; }}
 QPushButton#silence {{ color: {DANGER_DEEP}; background: #FFFFFF; font-weight: 800; }}
@@ -570,6 +575,11 @@ QScrollBar::handle:vertical {{ background: {BORDER_STRONG}; border-radius: 4px; 
 QScrollBar::handle:vertical:hover {{ background: {FAINT}; }}
 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height: 0px; }}
 QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{ background: none; }}
+QScrollBar:horizontal {{ background: transparent; height: 10px; margin: 2px; }}
+QScrollBar::handle:horizontal {{ background: {BORDER_STRONG}; border-radius: 4px; min-width: 30px; }}
+QScrollBar::handle:horizontal:hover {{ background: {FAINT}; }}
+QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {{ width: 0px; }}
+QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal {{ background: none; }}
 
 QToolTip {{ color: {TEXT}; background: {SURFACE_RAISED}; border: 1px solid {BORDER_STRONG};
             padding: 6px 8px; }}

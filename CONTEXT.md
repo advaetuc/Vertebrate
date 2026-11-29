@@ -309,10 +309,14 @@ App closed. `priority` is the highest the fall reached (recovered excluded).
 Location is the fix at the start (or the first during the event). The device
 name is the host name; each device writes its own file.
 
-The **Fall log** button opens a non-modal `FallLogDialog`: newest first, an
-ongoing fall live on top, columns Fall detected at, Ended at, Duration, Person,
-Priority (coloured), Type, After the fall, Help, Alarm, Location, Location
-source, Ended by; totals; **Open log file location**; and **Clear log…**.
+The **Fall log** button opens a non-modal `FallLogDialog` with priority
+filters, a seven-column table, and details for the selected event. The live
+event stays above filtered history and its one-second updates preserve the
+selection. The Recovered filter includes events ending with Got up and the
+table displays their recorded priority. The detail card shows timestamps,
+person IDs, alarm and stillness information, help, location, and pattern signs.
+Read errors appear inline with **Retry**. **Open log file location** opens the
+CSV folder.
 Clear log asks first (warning dialog, Cancel default and Escape), then
 `FallLog.clear()` moves the file to
 `runtime/logs/falls/cleared/<device>-cleared-<YYYYmmdd-HHMMSS>.csv` (a rename,
@@ -616,9 +620,10 @@ Automated tests use `unittest` and need no camera:
 | `tests/test_ui_phase2.py` | 7 | Offscreen banner, frame updates, reticle transitions and watermark |
 | `tests/test_ui_phase3.py` | 6 | Offscreen spine and ladder, stillness, case updates and Fall log link |
 | `tests/test_ui_phase4.py` | 6 | Alarm ring, collapsible cards, caregiver receipts and diagnostics |
-| **Total** | **35** | |
+| `tests/test_ui_phase5.py` | 6 | Fall log filters, details, live updates, retry and clear actions |
+| **Total** | **41** | |
 
-All 35 tests passed on macOS on 29 Nov 2026 using
+All 41 tests passed on macOS on 29 Nov 2026 using
 `.venv/bin/python -m unittest discover -s tests -v`, including the frame signal
 tests with real PySide6.
 Add focused tests for every change to posture rules, tracking, analysis or the

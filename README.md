@@ -145,6 +145,11 @@ history; a fall happening now appears live at the top. Each computer keeps its
 own file, `runtime/logs/falls/<device-name>.csv`, which opens in Excel or
 Numbers. No images or video are saved.
 
+Use the priority chips to filter history. **Recovered** includes events
+ending with Got up and displays their recorded priority. Select a row to
+inspect full timestamps, person IDs, stillness, alarm history, nearby help,
+location, and pattern signs.
+
 **Clearing the log:** the Fall log window's **Clear log…** button removes all
 recorded falls from the list after you confirm (Cancel is the default). The old
 file is not deleted: it is moved to `runtime/logs/falls/cleared/` with the date
