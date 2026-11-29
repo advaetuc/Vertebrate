@@ -230,11 +230,13 @@ work without one. No extra packages are needed on Windows or macOS.
 
 Once a person's fall is confirmed, Vertebrate keeps watching that person:
 
-- **Moving** — an arm, leg or the head moves (more than 0.15 torso lengths
-  within a second, seen on two frames in a row). The video label adds
-  `- moving`.
+- **Moving** — the head or body moves (0.15 torso lengths within a second), or
+  two arm or leg joints move (0.22), for at least 0.35 s. The thresholds rise
+  with the keypoint jitter of a small or distant person, and arm or leg joints
+  the model is unsure of are ignored. The video label adds `- moving`.
 - **No movement** — the person lies still for **15 seconds** (counted only
-  while they are visible). The banner turns red ("No movement — person #2 lying
+  while they are visible). Twitches do not restart the count; it restarts only
+  after 1.2 s of movement or a clear shift of the body. The banner turns red ("No movement — person #2 lying
   still"), the label shows `- NO MOVEMENT 16 s`, and caregivers get a
   🔴 **CRITICAL** Discord alert with a ping. If they move again later, a
   🟠 "moving again" update follows.
@@ -375,8 +377,8 @@ reading?** for the signs behind the estimate. After an event ends, the
   `[analysis] #1: sudden (0.52 s), pattern slip [...]; priority urgent; body
   scale 91 px (standing frames); others: #2 3.1 torso lengths away (nearby)`.
   Send this line when reporting a wrong label.
-- **Automated tests** (72 tests, including offscreen Qt GUI tests; the 24
-  replay and tracking tests are new and not yet run on macOS), from the project
+- **Automated tests** (81 tests, including offscreen Qt GUI tests; the 33
+  replay, tracking and stillness tests are new and not yet run on macOS), from the project
   folder:
   `.venv/bin/python -m unittest discover -s tests -v` on macOS, or
   `.venv\Scripts\python.exe -m unittest discover -s tests -v` on Windows.

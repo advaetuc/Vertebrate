@@ -52,7 +52,7 @@ If the person was already on the floor when first seen, the posture can still be
 
 ### Did they move, get up or receive help?
 
-**Movement.** The app compares averaged poses a second apart and uses the second-largest joint shift so one jittery joint has less influence. It measures shifts in torso lengths, using shoulder-to-hip distance as a ruler. The first 1.5 seconds after confirmation are treated as landing. Fifteen observed seconds of stillness can raise the priority.
+**Movement.** The app compares averaged poses a second apart. The head and body count on their own (second-largest shift); arms and legs need two joints. Thresholds rise with the measured keypoint jitter, movement must last 0.35 s, and the stillness count restarts only after 1.2 s of movement or a clear body shift. It measures shifts in torso lengths, using shoulder-to-hip distance as a ruler. The first 1.5 seconds after confirmation are treated as landing. Fifteen observed seconds of stillness can raise the priority.
 
 **Recovery.** The code looks for at least one second standing with the hips raised by 0.8 torso lengths from confirmation. If it lacks a usable hip comparison, it falls back to the standing posture.
 

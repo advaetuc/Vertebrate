@@ -287,8 +287,7 @@ def write_performance_log(device: str, started: datetime, summary: dict, frame_s
 # Movement after a fall (phase 1) -----------------------------------------------
 MOVE_SPAN_S = 1.0          # movement is measured between now and about 1 s ago
 MOVE_AVERAGE_S = 0.5       # ...comparing the average pose over this long at each end
-MOVE_CONFIRM_FRAMES = 2    # frames in a row above the threshold before it counts as movement
-MOVE_THRESHOLD = 0.15      # torso lengths a body part must move in that time to count
+MOVE_THRESHOLD = 0.15      # torso lengths a core joint must move in that time to count
 MOVE_MIN_JOINTS = 3        # joints that must be visible in both frames to judge at all
 MOVE_MAX_GAP_S = 0.5       # longer gaps between frames do not add to "still" time
 STILL_CRITICAL_S = 15.0    # lying still this long after a confirmed fall -> critical
@@ -297,6 +296,18 @@ RECOVER_S = 1.0            # standing this long after a fall -> got up
 RECOVER_RISE = 0.8         # ...with the hips this many torso lengths above where they were
 WATCH_KEEP_S = 10.0        # a recovery is still reported this long afterwards
 LANDING_S = 1.5            # movement in this long after confirmation is the landing itself: ignored
+# Fall Engine v2 Phase 2: core-weighted movement, jitter floor, time-based debounce.
+# Core joints (CORE_JOINTS: nose, shoulders, hips) decide on their own; limbs
+# (LIMB_JOINTS) need two joints over their own, higher threshold.
+LIMB_MOVE_CONF = 0.45      # a limb joint with a known confidence below this is ignored for movement
+LIMB_MOVE_THRESHOLD = 0.22 # torso lengths each of two limb joints must move to count
+JITTER_WINDOW_S = 1.5      # keypoint jitter is measured over this recent window...
+JITTER_MULT = 2.5          # ...and thresholds are at least this many times the jitter
+JITTER_CAP_TORSOS = 0.20   # jitter estimate cap (torso lengths per frame)
+MOVE_SUSTAIN_S = 0.35      # movement frames in a row for this long = "moving"
+PURPOSEFUL_MOVE_S = 1.2    # still time resets only after moving this long...
+PURPOSEFUL_CORE_SHIFT = 0.35  # ...or a sustained core shift this large (torso lengths)
+STILL_CRITICAL_BY_PATTERN = {"default": STILL_CRITICAL_S}  # per-pattern stillness for critical
 
 # Sudden vs gradual (phase 3) ------------------------------------------------------
 # Descent time = how long the hips take to go from standing height to the floor,
@@ -758,6 +769,77 @@ def movement_score(history: PoseHistory, span: float = MOVE_SPAN_S) -> float | N
     return float(np.sort(moved)[-2])
 
 
+def _mean_pose(samples, ignore_low_limbs: bool) -> np.ndarray:
+    """Average joints (NaN-aware); limb joints with a known confidence below
+    LIMB_MOVE_CONF are left out of each sample when asked."""
+    poses = []
+    for sample in samples:
+        joints = sample.joints
+        if ignore_low_limbs and sample.confs is not None:
+            joints = joints.copy()
+            conf = sample.confs
+            limbs = [i for i in LIMB_JOINTS if i < len(conf) and np.isfinite(conf[i]) and conf[i] < LIMB_MOVE_CONF]
+            joints[limbs] = np.nan
+        poses.append(joints)
+    with np.errstate(invalid="ignore"), warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)  # all-NaN joints are expected
+        return np.nanmean(np.stack(poses), axis=0)
+
+
+def keypoint_jitter(history: PoseHistory, scale: float, window: float = JITTER_WINDOW_S) -> float:
+    """Median frame-to-frame move of the visible core joints over the last
+    `window` seconds, in torso lengths, clamped to [0, JITTER_CAP_TORSOS]."""
+    samples = history.samples
+    now = samples[-1].t if samples else 0.0
+    recent = [s for s in samples if now - s.t <= window]
+    steps = []
+    core = list(CORE_JOINTS)
+    for a, b in zip(recent, recent[1:]):
+        d = np.hypot(*(b.joints[core] - a.joints[core]).T)
+        steps.extend(d[np.isfinite(d)].tolist())
+    if not steps or not scale:
+        return 0.0
+    return float(min(max(np.median(steps) / scale, 0.0), JITTER_CAP_TORSOS))
+
+
+def movement_assessment(history: PoseHistory, span: float = MOVE_SPAN_S) -> dict | None:
+    """Core-weighted movement over the last `span` seconds (Fall Engine v2
+    Phase 2). Same windows as movement_score(): the mean pose of the last
+    MOVE_AVERAGE_S against the mean pose `span` seconds earlier.
+
+    Returns {"core_shift": second-largest core joint move (largest when only two
+    are visible; None below two), "limb_shifts": moves of limb joints whose
+    confidence is unknown or >= LIMB_MOVE_CONF, "jitter_torso", "core_thresh",
+    "limb_thresh", "moving": core_shift >= core_thresh or two limbs >=
+    limb_thresh}, all in torso lengths; None when there is not enough to judge."""
+    samples = history.samples
+    if len(samples) < 2:
+        return None
+    now = samples[-1].t
+    recent = [s for s in samples if now - s.t <= MOVE_AVERAGE_S]
+    before = [s for s in samples if span <= now - s.t <= span + MOVE_AVERAGE_S]
+    if not before or min(now - s.t for s in before) > span * 1.5:  # none, or a gap
+        return None
+    scale = history.body_scale()
+    if not scale:
+        return None
+    moved = np.hypot(*(_mean_pose(recent, True) - _mean_pose(before, True)).T) / scale  # NaN = missing
+    core = moved[list(CORE_JOINTS)]
+    core = np.sort(core[np.isfinite(core)])
+    limbs = moved[list(LIMB_JOINTS)]
+    limb_shifts = [float(v) for v in limbs[np.isfinite(limbs)]]
+    if len(core) + len(limb_shifts) < MOVE_MIN_JOINTS:
+        return None
+    core_shift = float(core[-2]) if len(core) >= 3 else float(core[-1]) if len(core) == 2 else None
+    jitter = keypoint_jitter(history, scale)
+    core_thresh = max(MOVE_THRESHOLD, JITTER_MULT * jitter)
+    limb_thresh = max(LIMB_MOVE_THRESHOLD, JITTER_MULT * jitter)
+    moving = ((core_shift is not None and core_shift >= core_thresh)
+              or sum(v >= limb_thresh for v in limb_shifts) >= 2)
+    return {"core_shift": core_shift, "limb_shifts": limb_shifts, "jitter_torso": jitter,
+            "core_thresh": core_thresh, "limb_thresh": limb_thresh, "moving": moving}
+
+
 class PostFallWatch:
     """What one person does after their fall is confirmed.
 
@@ -765,7 +847,7 @@ class PostFallWatch:
     be judged, so being hidden behind furniture never counts as lying still."""
     __slots__ = ("confirmed_at", "last_t", "still_s", "longest_still_s", "moved", "last_move_t",
                  "critical_at", "moved_after_critical", "standing_since", "recovered_at",
-                 "fall_hip_y", "scale", "above", "bystanders", "helpers", "helped_at",
+                 "fall_hip_y", "scale", "move_start_t", "move_run_s", "bystanders", "helpers", "helped_at",
                  "nearby_since", "ever_nearby", "descent", "type_final", "pattern",
                  "scale_reliable", "bystander_debug", "announced")
 
@@ -787,7 +869,8 @@ class PostFallWatch:
         self.scale_reliable = history.scale_source() == "standing"
         self.bystander_debug: dict[int, str] = {}  # person ID -> why near / not near (console)
         self.announced = False                     # analysis summary printed once
-        self.above = 0  # consecutive frames over MOVE_THRESHOLD
+        self.move_start_t = None  # first frame of the current run of movement frames
+        self.move_run_s = 0.0     # how long that run has lasted (time, not frames)
         self.bystanders: dict[int, dict] = {}  # person ID -> first/current distance, times
         self.helpers: list[int] = []           # who has been with them, in order of arrival
         self.helped_at = None                  # when the first helper reached them
@@ -818,21 +901,35 @@ class PostFallWatch:
             self.standing_since = None
         if t - self.confirmed_at < LANDING_S:
             return  # still landing: settling on the floor is not "moving"
-        score = movement_score(history)
-        if score is None:
-            return
-        self.above = self.above + 1 if score >= MOVE_THRESHOLD else 0
-        if self.above >= MOVE_CONFIRM_FRAMES:
+        movement = movement_assessment(history)
+        if movement is None:
+            return  # not enough to judge: neither moving nor still
+        if movement["moving"]:
+            self.move_start_t = self.move_start_t if self.move_start_t is not None else t
+            self.move_run_s = t - self.move_start_t
+        else:
+            self.move_start_t, self.move_run_s = None, 0.0
+        sustained = self.move_run_s >= MOVE_SUSTAIN_S  # brief twitches never count
+        if sustained:
             self.moved = True
             self.last_move_t = t
             if self.critical_at is not None:
                 self.moved_after_critical = True
-            self.still_s = 0.0
-        elif self.above == 0:
-            self.still_s += dt
-            self.longest_still_s = max(self.longest_still_s, self.still_s)
-            if self.still_s >= STILL_CRITICAL_S and self.critical_at is None:
-                self.critical_at = t
+        core_shift = movement["core_shift"]
+        purposeful = sustained and (self.move_run_s >= PURPOSEFUL_MOVE_S
+                                    or (core_shift is not None and core_shift >= PURPOSEFUL_CORE_SHIFT))
+        if purposeful:
+            self.still_s = 0.0  # honest: seconds since the last purposeful movement
+            return
+        self.still_s += dt
+        self.longest_still_s = max(self.longest_still_s, self.still_s)
+        if self.still_s >= self.still_critical_s() and self.critical_at is None:
+            self.critical_at = t
+
+    def still_critical_s(self) -> float:
+        """Stillness that makes this fall critical (STILL_CRITICAL_BY_PATTERN)."""
+        pattern = self.pattern.get("pattern") if isinstance(self.pattern, dict) else None
+        return STILL_CRITICAL_BY_PATTERN.get(pattern, STILL_CRITICAL_BY_PATTERN["default"])
 
     def update_bystanders(self, t: float, fallen_box, others) -> None:
         """`others`: (person ID, box, torso px or None, posture state) for every
@@ -927,7 +1024,7 @@ class PostFallWatch:
         """'recovered', 'still' (critical), 'moving', or 'watching' (not judged yet)."""
         if self.recovered_at is not None:
             return "recovered"
-        if self.still_s >= STILL_CRITICAL_S:
+        if self.still_s >= self.still_critical_s():
             return "still"
         if self.last_move_t is not None and t - self.last_move_t <= MOVING_RECENT_S:
             return "moving"

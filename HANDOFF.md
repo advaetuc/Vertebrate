@@ -23,13 +23,14 @@ falls. See [`CONTEXT.md`](CONTEXT.md) for architecture and agent rules and
 | Case Desk Phase 2 | State-reactive reticle, high-contrast watermark and fixed-height banner verified offscreen |
 | Fall Engine v2 Phase 0 | Stale post-fall watch fixed; `tools/extract_poses.py` and `tools/replay.py` built. Not committed; not yet run on macOS |
 | Fall Engine v2 Phase 1 | Box gate `DET_CONF_MIN` 0.45, keypoint confidence masking in the pose history, `MIN_TRACK_HITS` 3 for bystanders, multi-anchor fall-aware matching. Not committed; not yet run on macOS or a camera |
-| Automated checks | The original 48 tests and bytecode compilation passed on macOS. The 24 new Fall Engine v2 tests passed only in a Linux sandbox with a stand-in for PySide6 |
+| Fall Engine v2 Phase 2 | Core-weighted movement with a jitter floor, 0.35 s time debounce, stillness reset only on 1.2 s or a 0.35 core shift. Not committed; not yet run on macOS or a camera |
+| Automated checks | The original 48 tests and bytecode compilation passed on macOS. The 33 new Fall Engine v2 tests passed only in a Linux sandbox with a stand-in for PySide6 |
 
 ## Do these first
 
-1. Run `.venv/bin/python -m unittest discover -s tests -v` (72 tests),
+1. Run `.venv/bin/python -m unittest discover -s tests -v` (81 tests),
    `.venv/bin/python -m compileall -q app.py app_modules tests tools` and
-   `git diff --check` on macOS, then commit Phases 0 and 1.
+   `git diff --check` on macOS, then commit Phases 0-2.
 2. Camera retest: person A stands fully in view, then falls (onto a mat); person
    B stands about two body lengths away. Check A's label
    (`FALL CONFIRMED (<pattern>)`), B's label (`- near #<A>`), the Cases card,
@@ -41,6 +42,7 @@ falls. See [`CONTEXT.md`](CONTEXT.md) for architecture and agent rules and
 
 | When | Change |
 |---|---|
+| 29 Nov | Fall Engine v2 Phase 2: `movement_assessment()` (core joints, limbs need two, low-confidence limbs ignored, 2.5× jitter floor); 0.35 s time debounce; honest `still_s` reset only on 1.2 s or a 0.35 core shift; `STILL_CRITICAL_BY_PATTERN`; `tests/test_stillness_v2.py` (9 tests). A 5 px-jitter still person on a 40 px torso now reaches Critical (it never did before). |
 | 29 Nov | Fall Engine v2 Phase 1: `conf=0.45` in the camera thread; keypoint confidences masked in the pose history (core 0.40, limbs 0.35); tentative tracks (< 3 hits) excluded from bystanders; anchor matching (centre, floor point, hips) with a floor-clamped prediction and a one-to-one widened gate for falling people; replay applies the same gate; `cleanup-legacy.ps1` no longer targets `tools`; `tests/test_tracking_v2.py` (12 tests). |
 | 29 Nov | Fall Engine v2 Phase 0: a watch that loses confirmation without a recovery now expires after 2 s, so the next fall starts clean (the 29 Nov rows 4-5 leak); offline `tools/extract_poses.py` + `tools/replay.py`; `tests/test_replay_harness.py` (10 tests). |
 | 29 Nov | Completed Case Desk with Focus mode, keyboard shortcuts, accessible control names and camera Retry. |
@@ -82,7 +84,7 @@ Full list with evidence: *Current known limitations* in `CONTEXT.md`.
    then `.venv/bin/python tools/extract_poses.py data/videos/urfd --skip-cam1`
    and `.venv/bin/python tools/replay.py runtime/cache/poses --label-from-name
    --expected-people 1` (writes `runtime/reports/replay.csv`). Then start
-   blueprint Phase 2 (`docs/FALL_ENGINE_BLUEPRINT_FINAL_V2.md`).
+   blueprint Phase 3 (`docs/FALL_ENGINE_BLUEPRINT_FINAL_V2.md`).
 2. With that data, fix the slip/trip tie rule (tie only within one frame; hands
    win only when the arms clearly reached out) and re-run every test.
 3. Record a few safe staged falls of each kind and check the labels.

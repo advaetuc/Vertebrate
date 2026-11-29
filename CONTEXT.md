@@ -2,7 +2,7 @@
 
 **Role:** Repository-specific source of truth for engineers and coding agents.  
 **Active application:** `app.py` (launcher) + the `app_modules/` package.  
-**Reconciled:** 2026-11-29 through Case Desk Phase 6 and Fall Engine v2 Phases 0-1.\
+**Reconciled:** 2026-11-29 through Case Desk Phase 6 and Fall Engine v2 Phases 0-2.\
 **Handoff state:** see `HANDOFF.md` (status, open items, next steps).
 
 This document describes the inspected workspace. It distinguishes active code
@@ -186,12 +186,24 @@ keeps the raw confidences. This affects the analysis and the hip anchor only;
 `posture_state()` still sees every joint.
 
 **Post-fall watch (phase 1).** `PostFallWatch` starts on a track when its fall
-is confirmed (again, if the person had got up). `movement_score()` compares the
-average pose of the last 0.5 s with the average 1 s earlier and takes the
-second-largest joint movement. Movement = score ≥ 0.15 on 2 frames in a row.
-Movement in the first `LANDING_S` = 1.5 s after confirmation is the landing and
-is ignored. Still time grows only on frames where the person is seen (gaps
-capped at 0.5 s); still ≥ `STILL_CRITICAL_S` = 15 s = critical. Got up =
+is confirmed (again, if the person had got up). `movement_assessment()` (Fall
+Engine v2 Phase 2) compares the average pose of the last 0.5 s with the average
+1 s earlier, in torso lengths. Core joints (nose, shoulders, hips): the
+second-largest move (the larger of two when only two are visible) must reach
+`max(MOVE_THRESHOLD 0.15, JITTER_MULT 2.5 × jitter)`; or two limb joints must
+each reach `max(LIMB_MOVE_THRESHOLD 0.22, 2.5 × jitter)`. Limb joints with a
+known confidence below `LIMB_MOVE_CONF` = 0.45 are ignored. Jitter = median
+frame-to-frame core-joint move over the last `JITTER_WINDOW_S` = 1.5 s, capped
+at 0.20. Movement frames must run for `MOVE_SUSTAIN_S` = 0.35 s (time, not
+frames) to count as moving (`moved`, `last_move_t`, `moved_after_critical`).
+`still_s` is honest elapsed time since the last purposeful movement: it resets
+only when a run lasts `PURPOSEFUL_MOVE_S` = 1.2 s, or reaches 0.35 s with a
+core move ≥ `PURPOSEFUL_CORE_SHIFT` = 0.35; otherwise it keeps counting,
+through twitches too. Movement in the first `LANDING_S` = 1.5 s after
+confirmation is the landing and is ignored. Still time grows only on frames
+where the person is seen and can be judged (gaps capped at 0.5 s); still ≥
+`STILL_CRITICAL_BY_PATTERN` (15 s for every pattern for now) = critical.
+`movement_score()` (the old single score) remains for other callers. Got up =
 posture standing for ≥ 1 s with the hips ≥ 0.8 torso lengths above their height
 at confirmation. The watch is kept 10 s after recovery, then removed. A watch
 whose person stops being confirmed without getting up ("Posture cleared") is
@@ -701,12 +713,13 @@ Automated tests use `unittest` and need no camera:
 | `tests/test_ui_phase5.py` | 6 | Fall log filters, details, live updates, retry and clear actions |
 | `tests/test_ui_phase6.py` | 7 | Focus rail, responsive layout, shortcuts, accessibility and Retry |
 | `tests/test_replay_harness.py` | 12 | Stale-watch fix (new fall after Posture cleared, brief clear keeps the watch), 15 fps resampling, byte-identical replay CSV, `id_switches`, `phantom_bystanders` (and the metric itself), the `--det-conf` gate, keypoint-confidence percentiles, extract-to-replay cache round trip |
+| `tests/test_stillness_v2.py` | 9 | Jittery still person (5 px at 40/80/160 px torsos) reaches critical; clean timing unchanged at 15/30 fps; jitter floor; 0.2 s twitch keeps counting; 1.2 s movement and a 0.35 core shift reset; moved after critical; low-confidence limb wobble ignored; report keys |
 | `tests/test_tracking_v2.py` | 12 | Transient detections never bystanders, 3-frame bystanders counted, tentative streaks; one ID through a 0.3 s fall with a 2-frame dropout at 15/30 fps; no swap 1.0-1.5 torso lengths apart; widened gate (one-to-one, size, standing excluded); keypoint confidence masking |
-| **Total** | **72** | |
+| **Total** | **81** | |
 
-The original 48 tests passed on macOS on 29 Nov 2026 using real PySide6. The 24
-Fall Engine v2 tests (`test_replay_harness.py`, `test_tracking_v2.py`) have not
-yet been run with the project's macOS environment; they passed in a Linux
+The original 48 tests passed on macOS on 29 Nov 2026 using real PySide6. The 33
+Fall Engine v2 tests (`test_replay_harness.py`, `test_tracking_v2.py`,
+`test_stillness_v2.py`) have not yet been run with the project's macOS environment; they passed in a Linux
 sandbox with a stand-in for PySide6, together with `test_fall_analysis.py` and
 `test_fall_log.py`.
 The Case Desk checks run offscreen with simulated signals and isolated log
@@ -792,6 +805,10 @@ or the fall log.
   away; a dropped frame counts as a missed frame, not as standing.
 - A helper touching the fallen person can mix keypoints, which may read as
   movement.
+- Movement needs 0.35 s of movement frames and resetting stillness needs 1.2 s
+  (or a large core shift), so a slow, small, purposeful movement under the
+  jitter floor keeps counting as still; thresholds are synthetic-only until
+  replayed on real footage.
 - Below about 5 fps a fast fall cannot be timed ("frame rate too low").
 - Priority does not change the siren; Critical still waits for the alarm delay.
 - Ordinary lying down is a fall posture (it may be labelled "Slow, controlled
