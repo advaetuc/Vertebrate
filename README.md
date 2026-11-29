@@ -42,7 +42,6 @@ the only optional network use is a text alert to caregivers on Discord.
 - `app_modules/falllogdialog.py` and the UI component modules (`videoview.py`, `urgencymeter.py`, `stattile.py`, `logomark.py`) — focused behavior and widgets.
 - `app_modules/common.py` — shared settings, constants, Qt imports, the posture rules and the video labels.
 - `tests/` — automated tests (no camera needed); see *Testing the fall analysis*.
-- `app_modules/evidencemeter.py` and `debounce.py` are no longer used and are due to be removed.
 
 ```mermaid
 flowchart LR
@@ -353,6 +352,7 @@ still visible.
 app.py                       Launcher
 app_modules/                 All application code
 tests/                       Automated tests (unittest, no camera)
+AGENTS.md                    Entry point for coding agents
 README.md                    This file
 CONTEXT.md                   Architecture and maintenance guide
 HANDOFF.md                   Current state, open issues, next steps
@@ -362,10 +362,12 @@ requirements-win-cpu.lock    Preserved historical full environment lock
 LICENSE                      MIT grant for original code
 THIRD_PARTY_NOTICES.md       Dependency and model license scope
 models/                      Local weights and provenance
-data/videos/                 Preserved local footage; Git-ignored
+docs/
+  PROJECT_GUIDE.md           Project walkthrough
+  acknowledgements/          Project acknowledgement letter
+data/videos/                 Optional local-only footage (Git-ignored)
 runtime/                     Logs, settings, webhook file; Git-ignored
-.archive/                    Legacy backups; Git-ignored
-docs/acknowledgements/       Project acknowledgement letter
+.archive/                    Optional local-only backups (Git-ignored)
 ```
 
 `requirements.txt` (Windows) and `requirements_macOS.txt` (macOS) are the

@@ -2,7 +2,7 @@
 
 **Role:** Repository-specific source of truth for engineers and coding agents.  
 **Active application:** `app.py` (launcher) + the `app_modules/` package.  
-**Reconciled:** 2026-11-25, against `main` at `30308cf`.  
+**Reconciled:** 2026-11-29, against `main` at `23856bf`.\
 **Handoff state:** see `HANDOFF.md` (status, open items, next steps).
 
 This document describes the inspected workspace. It distinguishes active code
@@ -31,8 +31,8 @@ audience is developers and demonstrators evaluating a vision prototype; it is
 
 `app.py` only applies the theme and opens `MainWindow`; all code lives in
 `app_modules/`. The former tracker-based state machine, schemas, storage,
-evaluation pipeline and GUI were removed and preserved in a ZIP under
-`.archive/`. They are not runtime dependencies.
+evaluation pipeline and GUI were removed. A legacy ZIP is available in some
+local workspaces under `.archive/`.
 
 ### Business logic and domain rules
 
@@ -286,7 +286,7 @@ There is no database or user record schema. No snapshots or clips are saved.
 | Alarm sound | `runtime/sounds/alarm.wav` | Generated siren |
 | Ultralytics settings | `runtime/logs/standalone-yolo/` | Offline settings |
 | Model weights | `yolo11n-pose.pt` at root or `models/` | Root checked first; Git-ignored |
-| URFD footage | `data/videos/urfd/` | 100 local clips; Git-ignored; not read by the app |
+| URFD footage | `data/videos/urfd/` | 100 optional local clips for evaluation; Git-ignored |
 
 ### Fall log
 
@@ -444,11 +444,13 @@ uses the platform system font and scales for high-DPI displays.
 
 ### Current workspace tree
 
-Tracked files as of `30308cf` (25 Nov 2026), plus local-only folders.
+Repository files and optional local-only directories. A fresh clone may omit
+the local footage and archives.
 
 ~~~text
 Vertebrate/
 ├── app.py                         # Launcher: theme + MainWindow
+├── AGENTS.md                      # Entry point for coding agents
 ├── app_modules/
 │   ├── common.py                  # Imports, constants, posture rules, annotate(), theme
 │   ├── camerathread.py            # CameraThread: capture, model, frame_ready
@@ -461,9 +463,7 @@ Vertebrate/
 │   ├── locationfeed.py            # GPS receiver / OS location
 │   ├── alarmsound.py              # Siren
 │   ├── urgencymeter.py            # Urgency meter widget
-│   ├── videoview.py, stattile.py, logomark.py   # Widgets
-│   ├── evidencemeter.py           # UNUSED (replaced by urgencymeter.py) — remove
-│   └── debounce.py                # UNUSED — remove
+│   └── videoview.py, stattile.py, logomark.py   # Widgets
 ├── tests/                         # unittest: frame signal, fall analysis, fall log
 ├── README.md                      # Setup and features for users
 ├── CONTEXT.md                     # This architecture and agent guide
@@ -474,16 +474,21 @@ Vertebrate/
 ├── LICENSE, THIRD_PARTY_NOTICES.md
 ├── .gitignore, .gitattributes
 ├── cleanup-legacy.ps1             # Migration utility; -Apply is destructive
-├── docs/acknowledgements/         # Clinic acknowledgement letter (PDF)
+├── docs/
+│   ├── PROJECT_GUIDE.md           # Project walkthrough
+│   └── acknowledgements/          # Clinic acknowledgement letter (PDF)
+├── output/
+│   └── pdf/
+│       └── Vertebrate-Project-Guide.pdf
 ├── models/                        # manifest.json (+ local weights, ignored)
-├── data/videos/urfd/              # 100 local URFD clips; ignored
+├── data/videos/urfd/              # Optional local-only URFD clips; Git-ignored
 ├── runtime/                       # Generated local state; ignored
-└── .archive/                      # Legacy ZIP and release-prep copies; ignored
+└── .archive/                      # Optional local-only legacy backups; Git-ignored
 ~~~
 
-The URFD clips (40 ADL, 30 falls × 2 cameras) are not read by the app. The ZIP
-in `.archive/` contains the old `src/vertebrate` package and its tests; it is
-archival, not runtime code. Inspect `cleanup-legacy.ps1` targets before any use.
+The URFD clips (40 ADL, 30 falls × 2 cameras) are for offline evaluation. The
+legacy ZIP, when present, contains the old `src/vertebrate` package and its
+tests. Inspect `cleanup-legacy.ps1` targets before any use.
 
 ### Component and code conventions
 
@@ -590,11 +595,13 @@ Automated tests use `unittest` and need no camera:
 | File | Tests | Covers |
 |---|---|---|
 | `tests/test_frame_signal.py` | 2 | Analysis dict survives a real queued `frame_ready`; slot type matches |
-| `tests/test_fall_analysis.py` | 3 | Lying from the start + bystander (near, label explains unclear type); lying towards the camera; a timed sudden fall |
+| `tests/test_fall_analysis.py` | 5 | Bystanders near someone already lying or lying toward the camera, sudden-fall timing, and gradual falls with missing wrists or sparse hips |
 | `tests/test_fall_log.py` | 3 | Clear log keeps a byte-identical backup; a fall in progress survives; nothing to clear |
+| **Total** | **10** | |
 
-As of 25 Nov 2026 the analysis and fall-log tests pass with Qt stubbed; the
-signal test needs the real PySide6 and has not yet been run on a Mac or PC.
+All 10 tests passed on macOS on 29 Nov 2026 using
+`.venv/bin/python -m unittest discover -s tests -v`, including the frame signal
+tests with real PySide6.
 Add focused tests for every change to posture rules, tracking, analysis or the
 fall log. Then test with a real webcam: one person stands and falls while a
 second stands nearby; check the video labels, the `[analysis]` line, the

@@ -1,7 +1,6 @@
 # VERTEBRATE — Handoff State
 
-**As of:** 25 Nov 2026, 23:10 IST · **Branch:** `main` · **Last commit before this
-file:** `30308cf` ("Add Clear log with confirmation to the fall log")
+**As of:** 29 Nov 2026 · **Branch:** `main`
 
 All planned features are built and committed. The fall analysis reaches the
 window only since the 25 Nov hand-off fix, and it has been checked on synthetic
@@ -17,26 +16,24 @@ for users: [`README.md`](README.md).
 | Location watermark, fall log, emergency alarm, Discord alerts (fixed channel) | Working |
 | Fall analysis: movement after a fall, people around, sudden vs gradual, patterns, priority | Built; reaches the window since 25 Nov; needs a camera retest |
 | Urgency meter, Clear log | Built 25 Nov; needs a look on a real screen |
-| Automated tests (`tests/`, 8 tests) | Analysis and fall-log tests pass with Qt stubbed; not yet run with the real PySide6 |
+| Automated tests (`tests/`, 10 tests) | All 10 passed on macOS with real PySide6 |
 
 ## Do these first
 
-1. Run the tests: `.venv/bin/python -m unittest discover -s tests -v` (macOS) or
-   `.\.venv\Scripts\python.exe -m unittest discover -s tests -v` (Windows).
-   All 8 should pass.
-2. Camera retest: person A stands fully in view, then falls (onto a mat); person
+1. Camera retest: person A stands fully in view, then falls (onto a mat); person
    B stands about two body lengths away. Check A's label
    (`FALL CONFIRMED (<pattern>)`), B's label (`- near #<A>`), the Urgency card,
    the banner, the Fall log row (Priority, Type, After the fall, Help) and the
    Discord message. Keep the terminal's `[analysis] #…` line.
-3. Remove the unused files and commit:
-   `git rm app_modules/evidencemeter.py app_modules/debounce.py`.
-4. Push `main` to GitHub (not checked when this file was written).
+2. Check whether GitHub has the latest `main` commits and push if needed.
 
 ## Recent changes (newest first)
 
 | When | Change |
 |---|---|
+| 29 Nov | Reconciled the workspace and testing docs and added root agent instructions. |
+| 29 Nov | Protected active tests and docs in `cleanup-legacy.ps1` and restored the Windows CPU PyTorch and torchvision pins in `requirements.txt`. |
+| 29 Nov | Fixed the `gradual_pattern()` KeyError and added regression tests for missing wrists and sparse hip visibility. |
 | 25 Nov | Clear log with confirmation; old log moved to `runtime/logs/falls/cleared/` |
 | 25 Nov | Urgency meter replaces the evidence meter |
 | 25 Nov | **Fix:** `frame_ready`'s analysis argument `dict` → `object` — as a QVariantMap the int-keyed reports arrived empty, so fall type, priority and people nearby never reached the window, log or Discord |
@@ -62,9 +59,10 @@ Full list with evidence: *Current known limitations* in `CONTEXT.md`.
 
 ## Next steps
 
-1. Replay script: run the 100 URFD clips in `data/videos/urfd/` through the same
-   pipeline and write one CSV row per clip (confirmed, type, pattern, priority,
-   timing).
+1. Place the 100 URFD clips in `data/videos/urfd/` before running a replay
+   script. The folder is local-only and may be absent in a fresh clone. Replay
+   the clips through the same pipeline and write one CSV row per clip
+   (confirmed, type, pattern, priority, timing).
 2. With that data, fix the slip/trip tie rule (tie only within one frame; hands
    win only when the arms clearly reached out) and re-run every test.
 3. Record a few safe staged falls of each kind and check the labels.
