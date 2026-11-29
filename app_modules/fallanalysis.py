@@ -25,14 +25,31 @@ PERFORMANCE_FIELDS = (
 )
 
 
-def visible_joints(keypoints) -> np.ndarray:
+# Keypoint confidence gate (Fall Engine v2 Phase 1). Applied only to the pose
+# history used by the analysis; posture_state() still sees every joint.
+CORE_KP_CONF = 0.40               # nose, shoulders, hips below this = not visible
+LIMB_KP_CONF = 0.35               # elbows, wrists, knees, ankles below this = not visible
+CORE_JOINTS = (0, 5, 6, 11, 12)
+LIMB_JOINTS = (7, 8, 9, 10, 13, 14, 15, 16)
+KP_CONF_MIN = np.zeros(17, dtype=np.float32)  # eyes and ears (1-4) are not gated
+KP_CONF_MIN[list(CORE_JOINTS)] = CORE_KP_CONF
+KP_CONF_MIN[list(LIMB_JOINTS)] = LIMB_KP_CONF
+
+
+def visible_joints(keypoints, confs=None) -> np.ndarray:
     """17 x 2 float array with NaN for every joint the model did not find
-    (YOLO reports a missing joint as 0, 0)."""
+    (YOLO reports a missing joint as 0, 0). With per-joint confidences, core
+    joints below CORE_KP_CONF and limb joints below LIMB_KP_CONF are NaN too;
+    a NaN confidence (none reported) never hides a joint."""
     joints = np.full((17, 2), np.nan, dtype=np.float32)
     if keypoints is None:
         return joints
     points = np.asarray(keypoints, dtype=np.float32)[:17, :2]
     ok = np.isfinite(points).all(axis=1) & (points[:, 0] > 0) & (points[:, 1] > 0)
+    if confs is not None:
+        conf = np.asarray(confs, dtype=np.float32).reshape(-1)[: len(points)]
+        low = np.isfinite(conf) & (conf < KP_CONF_MIN[: len(conf)])
+        ok[: len(conf)] &= ~low
     joints[: len(points)][ok] = points[ok]
     return joints
 
@@ -73,14 +90,16 @@ def torso_upright(keypoints) -> bool:
 
 class PoseSample:
     """One person in one frame."""
-    __slots__ = ("t", "box", "joints", "state", "torso")
+    __slots__ = ("t", "box", "joints", "state", "torso", "confs")
 
-    def __init__(self, t: float, box, joints: np.ndarray, state: str):
+    def __init__(self, t: float, box, joints: np.ndarray, state: str, confs=None):
         self.t = t                         # time.monotonic() seconds
         self.box = tuple(map(float, box))  # x1, y1, x2, y2 in pixels
         self.joints = joints               # 17 x 2 pixels, NaN = not visible
         self.state = state                 # "standing" / "fallen" / "too_close"
         self.torso = torso_length(joints)  # pixels, or None
+        # 17 per-joint confidences from the model, or None (kept for Phase 2)
+        self.confs = None if confs is None else np.asarray(confs, dtype=np.float32).reshape(-1)[:17].copy()
 
 
 class PoseHistory:
@@ -94,8 +113,9 @@ class PoseHistory:
         self.seconds = seconds
         self._samples: deque[PoseSample] = deque(maxlen=HISTORY_MAX_SAMPLES)
 
-    def append(self, t: float, box, keypoints, state: str = "standing") -> None:
-        self._samples.append(PoseSample(t, box, visible_joints(keypoints), state))
+    def append(self, t: float, box, keypoints, state: str = "standing", confs=None) -> None:
+        """Add one frame; with `confs`, low-confidence joints are stored as NaN."""
+        self._samples.append(PoseSample(t, box, visible_joints(keypoints, confs), state, confs))
         self.trim(t)
 
     def trim(self, now: float) -> None:

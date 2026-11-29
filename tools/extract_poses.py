@@ -14,9 +14,11 @@ Usage (from the repository root):
     Windows  .\\.venv\\Scripts\\python.exe tools\\extract_poses.py data\\videos\\urfd --skip-cam1
 
 Caches go to runtime/cache/poses/ (Git-ignored), mirroring any sub-folders of a
-given folder; an existing cache is kept unless --force is given. The model is
-called exactly as the camera thread calls it (CPU, Ultralytics' default
-confidence and image size) unless --conf or --imgsz is given.
+given folder; an existing cache is kept unless --force is given. The model runs
+on the CPU with Ultralytics' default confidence (0.25) and image size unless
+--conf or --imgsz is given. That keeps more boxes than the app's DET_CONF_MIN
+(0.45); tools/replay.py applies the app's gate (--det-conf), so one cache can
+be replayed at any gate.
 
 Cache layout (.npz, no pickled objects; D = detections in the whole clip):
     schema_version  1

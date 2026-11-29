@@ -92,6 +92,8 @@ IS_MACOS = sys.platform == "darwin"
 
 CONSECUTIVE_FRAMES = 5
 
+DET_CONF_MIN = 0.45  # person boxes below this model confidence are ignored (Fall Engine v2 Phase 1)
+
 GREEN, RED = (80, 220, 100), (60, 60, 255)  # OpenCV BGR
 
 SKELETON = (
@@ -222,11 +224,14 @@ def annotate(frame, result, tracker, timestamp=None):
     or 0, number of people detected)."""
     boxes = result.boxes.xyxy.cpu().numpy() if result.boxes is not None else np.empty((0, 4))
     points = result.keypoints.xy.cpu().numpy() if result.keypoints is not None else None
+    kp_confs = (result.keypoints.conf.cpu().numpy()
+                if result.keypoints is not None and result.keypoints.conf is not None else None)
     joints_list = [points[i] if points is not None and i < len(points) else None for i in range(len(boxes))]
+    confs_list = [kp_confs[i] if kp_confs is not None and i < len(kp_confs) else None for i in range(len(boxes))]
     frame_h, frame_w = frame.shape[:2]
     states = [posture_state(box, joints, frame_w, frame_h) for box, joints in zip(boxes, joints_list)]
     fallen = [state == "fallen" for state in states]  # "too close" never counts towards a fall
-    tracks = tracker.update(boxes, fallen, joints_list, states, timestamp)
+    tracks = tracker.update(boxes, fallen, joints_list, states, timestamp, confs=confs_list)
     fallen_reports = tracker.aftermath() if hasattr(tracker, "aftermath") else {}
     for box, joints, state, track in zip(boxes, joints_list, states, tracks):
         is_fallen = state == "fallen"

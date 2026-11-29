@@ -6,7 +6,7 @@ if (-not (Test-Path -LiteralPath (Join-Path $root 'app.py') -PathType Leaf)) {
 }
 $prefix = $root.TrimEnd('\') + '\'
 $names = @(
-    'src', 'config', 'tools', 'reports', 'data/manifests',
+    'src', 'config', 'reports', 'data/manifests',
     'pyproject.toml', 'check_times.py', 'print_times.py', 'yolo_fall_detector.py'
 )
 $targets = @()
@@ -50,4 +50,4 @@ foreach ($path in $targets) {
     Remove-Item -LiteralPath $path -Recurse -Force
 }
 Write-Output "Legacy files removed. Backup: $archive"
-Write-Output 'Preserved: app.py, weights, .venv, requirements files, models/, data/videos/, runtime/, tests/, docs/.'
+Write-Output 'Preserved: app.py, weights, .venv, requirements files, models/, data/videos/, runtime/, tests/, docs/, tools/.'

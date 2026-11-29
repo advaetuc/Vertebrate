@@ -50,7 +50,7 @@ class CameraThread(QThread):
                 if self.isInterruptionRequested():
                     break
                 frame_time = time.monotonic()  # one clock for tracking, history and the rate
-                result = model.predict(frame, device="cpu", verbose=False)[0]
+                result = model.predict(frame, device="cpu", conf=DET_CONF_MIN, verbose=False)[0]
                 inference = time.monotonic() - frame_time
                 confirmed, evidence, leader_id, people = annotate(frame, result, tracker, frame_time)
                 meter.tick(frame_time, inference)

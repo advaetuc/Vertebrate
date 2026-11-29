@@ -128,7 +128,8 @@ class StaleWatchTest(unittest.TestCase):
 
 
 # Synthetic pose caches -------------------------------------------------------
-LINEAR_CONF = np.linspace(0.0, 1.0, 17, dtype=np.float32)  # every replayed (even) source frame
+# Every replayed (even) source frame; all above the Phase 1 keypoint gates.
+LINEAR_CONF = np.linspace(0.5, 1.0, 17, dtype=np.float32)
 
 
 def write_cache(path, frames, clip, fps=30.0):
@@ -233,12 +234,14 @@ class ReplayHarnessTest(unittest.TestCase):
         self.assertEqual(fall["fall_type"], "sudden")
         self.assertLess(abs(float(fall["descent_s"]) - 0.5), 0.2)
         self.assertEqual(fall["id_switches"], "1")         # A, B, B again = 3 persistent IDs for 2 people
-        self.assertEqual(fall["phantom_bystanders"], "1")  # the 2-frame detection beside A
+        # The 2-frame detection beside A: Phase 1's MIN_TRACK_HITS keeps it out of
+        # ever_nearby (it counted 1 in Phase 0, before hit confirmation).
+        self.assertEqual(fall["phantom_bystanders"], "0")
         cache = replay.load_cache(self.caches / "fall-01-cam0.npz")
         replayed = int(cache["det_counts"][replay.resample_indices(cache["timestamps"], 15.0)].sum())
         expected = np.percentile(np.tile(LINEAR_CONF, replayed).astype(np.float64), [10, 50])
         self.assertEqual((fall["kp_conf_p10"], fall["kp_conf_p50"]), tuple(f"{v:.3f}" for v in expected))
-        self.assertEqual(fall["kp_conf_p50"], "0.500")
+        self.assertEqual(fall["kp_conf_p50"], "0.750")
         all_frames = np.percentile(cache["keypoints_conf"].astype(np.float64), 10)
         self.assertNotEqual(fall["kp_conf_p10"], f"{all_frames:.3f}")  # dropped frames not counted
         self.assertEqual((fall["v_hip_peak"], fall["view_quality"]), ("", ""))  # until Phase 3
@@ -254,6 +257,24 @@ class ReplayHarnessTest(unittest.TestCase):
     def test_id_switches_blank_without_expected_people(self):
         row = replay.replay_clip(replay.load_cache(self.caches / "fall-01-cam0.npz"))
         self.assertEqual(row["id_switches"], "")
+
+    def test_phantom_metric_counts_what_enters_ever_nearby(self):
+        """The metric itself, with the tracker's bystander gate lowered to 1 hit
+        (as before Phase 1): the 2-frame detection is counted once."""
+        tracking = sys.modules["app_modules.tracking"]
+        saved = tracking.MIN_TRACK_HITS
+        tracking.MIN_TRACK_HITS = 1
+        try:
+            row = replay.replay_clip(replay.load_cache(self.caches / "fall-01-cam0.npz"))
+        finally:
+            tracking.MIN_TRACK_HITS = saved
+        self.assertEqual(row["phantom_bystanders"], "1")
+
+    def test_det_conf_gate_drops_low_confidence_boxes(self):
+        cache = replay.load_cache(self.caches / "fall-01-cam0.npz")
+        cache["box_confs"] = np.full_like(cache["box_confs"], 0.3)  # below DET_CONF_MIN
+        self.assertEqual(replay.replay_clip(cache)["confirmed"], "false")
+        self.assertEqual(replay.replay_clip(cache, det_conf=0)["confirmed"], "true")
 
 
 class ExtractPosesTest(unittest.TestCase):

@@ -90,6 +90,11 @@ people never add up. Each box on the video shows its ID and progress, e.g.
 `#2 Fallen posture 3/5`, then `#2 FALL CONFIRMED`. The fall log and the Discord
 alerts name the person (IDs restart when the camera restarts). Five frames are
 not a fixed duration in seconds. The tracker uses NumPy only — no extra packages.
+It matches people by box overlap or by how far the box centre, floor point or
+hips moved (also against a short prediction), keeps one ID through a fast fall
+with a briefly missed frame when the match is unambiguous, and ignores person
+boxes the model is less than 45 % sure of. A person seen on fewer than three
+frames is never counted as someone nearby.
 
 ## Quickstart · Windows 11 x64 or macOS
 
@@ -370,8 +375,8 @@ reading?** for the signs behind the estimate. After an event ends, the
   `[analysis] #1: sudden (0.52 s), pattern slip [...]; priority urgent; body
   scale 91 px (standing frames); others: #2 3.1 torso lengths away (nearby)`.
   Send this line when reporting a wrong label.
-- **Automated tests** (58 tests, including offscreen Qt GUI tests; the 10
-  replay-harness tests are new and not yet run on macOS), from the project
+- **Automated tests** (72 tests, including offscreen Qt GUI tests; the 24
+  replay and tracking tests are new and not yet run on macOS), from the project
   folder:
   `.venv/bin/python -m unittest discover -s tests -v` on macOS, or
   `.venv\Scripts\python.exe -m unittest discover -s tests -v` on Windows.
@@ -382,7 +387,8 @@ reading?** for the signs behind the estimate. After an event ends, the
   `.venv/bin/python tools/extract_poses.py data/videos/urfd --skip-cam1`, then
   `.venv/bin/python tools/replay.py runtime/cache/poses --label-from-name --expected-people 1`.
   The result goes to `runtime/reports/replay.csv`; the same caches always give
-  the same file. See *Offline replay* in `CONTEXT.md` for the columns.
+  the same file. Replay applies the app's detection gate (`--det-conf`,
+  default 0.45). See *Offline replay* in `CONTEXT.md` for the columns.
 
 ## Workspace after cleanup
 

@@ -2,7 +2,7 @@
 
 **Role:** Repository-specific source of truth for engineers and coding agents.  
 **Active application:** `app.py` (launcher) + the `app_modules/` package.  
-**Reconciled:** 2026-11-29 through Case Desk Phase 6 and Fall Engine v2 Phase 0.\
+**Reconciled:** 2026-11-29 through Case Desk Phase 6 and Fall Engine v2 Phases 0-1.\
 **Handoff state:** see `HANDOFF.md` (status, open items, next steps).
 
 This document describes the inspected workspace. It distinguishes active code
@@ -50,19 +50,35 @@ local workspaces under `.archive/`.
 3. Otherwise **standing**.
 
 Image Y increases downwards. A missing, non-finite or zero joint disables the
-spine predicate for that person. There is no separate keypoint-confidence
-cutoff (YOLO reports undetected joints as 0, 0).
+spine predicate for that person. Posture uses no keypoint-confidence cutoff
+(YOLO reports undetected joints as 0, 0); the model only returns person boxes
+with confidence ≥ `DET_CONF_MIN` = 0.45 (`common.py`, passed to
+`model.predict(conf=…)`).
 
 **Per-person confirmation** (`tracking.py`). `PersonTracker` (pure NumPy)
 links each detection to a person ID across frames: greedy matching by box IoU ≥
-`0.2`, or a centre shift ≤ `0.35` of the larger box diagonal (best IoU first,
-then nearest centre). Each person has their own streak: a fallen frame adds one
+`0.2`, or an anchor shift ≤ `0.35` of the larger box diagonal (best IoU first,
+then nearest anchor). The anchor shift is the smallest move of the box centre,
+the floor point (bottom centre, which barely moves in a fall) or the hip
+centre, and each track is compared at its last box and at a predicted box:
+the EMA of its centre velocity (`VELOCITY_ALPHA` = 0.35, at most
+`PREDICT_MAX_S` = 0.5 s ahead), with the box bottom never below the lowest
+bottom seen (`floor_y`). A track that is falling (`streak > 0`) or watched
+after a fall and found no match gets a widened gate (`FALL_CENTER_SHIFT` =
+0.55) only for a one-to-one candidate (exactly one detection qualifies and it
+qualifies for no other such track) whose long side is within ±35 % of the
+person's standing box height (`stand_h`, when known). A new ID never inherits
+a watch. Each person has their own streak: a fallen frame adds one
 (capped at five), a detected non-fallen frame resets it, a missed frame leaves
 it. After `TRACK_MAX_MISSES` = 15 missed frames the ID is dropped. A person is
 **confirmed** at five consecutive fallen frames and stays confirmed through up
 to `ALERT_HOLD_MISSES` = 3 missed frames. The alert is on while at least one
 person is confirmed; fallen frames from different people never add up. IDs
 restart with each camera session and identify a track, not who the person is.
+`Track.hits` counts matched frames; a track with fewer than `MIN_TRACK_HITS` =
+3 is tentative: its fall streak grows at once, but it is never passed to
+anyone's bystander analysis, so 1-2 frame false detections never count as
+people nearby.
 
 **Helper exemption.** A person who came near a fallen person while standing
 (a bystander) and now kneels or crouches beside them does not grow a fall
@@ -159,6 +175,15 @@ camera thread's `time.monotonic()` frame time. `FrameRateMeter` measures the
 rate the detector processes (can exceed the displayed rate); each session
 appends a row to `runtime/logs/performance/<device>.csv`, and the terminal
 prints `[performance] …` every 10 s.
+
+**Keypoint confidence (Fall Engine v2 Phase 1).** `annotate()` passes each
+person's 17 keypoint confidences to `PersonTracker.update(..., confs=)`
+(optional; `None` = as before). `visible_joints()` / `PoseHistory.append()`
+then store as NaN core joints (nose, shoulders, hips) below `CORE_KP_CONF` =
+0.40 and limb joints (elbows, wrists, knees, ankles) below `LIMB_KP_CONF` =
+0.35; eyes and ears and NaN confidences are not gated. `PoseSample.confs`
+keeps the raw confidences. This affects the analysis and the hip anchor only;
+`posture_state()` still sees every joint.
 
 **Post-fall watch (phase 1).** `PostFallWatch` starts on a track when its fall
 is confirmed (again, if the person had got up). `movement_score()` compares the
@@ -279,7 +304,7 @@ There is no database or user record schema. No snapshots or clips are saved.
 | Data | Lifetime/location | Notes |
 |---|---|---|
 | Webcam frame | Worker memory | BGR NumPy array, annotated in place |
-| Model result | One inference iteration | Boxes and `keypoints.xy` only |
+| Model result | One inference iteration | Boxes (conf ≥ 0.45), `keypoints.xy` and `keypoints.conf` |
 | Person tracks | Worker session | ID, box, streak (cap 5), misses, helping flag; dropped after 15 misses |
 | Pose history | Worker session, per track | Last 8 s of keypoints, box, posture state |
 | Post-fall watch | Worker session, per track | `Track.watch`: movement, bystanders, fall type, pattern |
@@ -398,7 +423,7 @@ Qt Multimedia, system beeps are used. Priority does **not** change the siren.
 2. The worker calls `local_weights()` (missing weights → local error before
    `YOLO` is constructed; never downloaded), sets offline Ultralytics settings,
    builds the pose model and opens camera 0 with `open_camera()`.
-3. Per frame: YOLO on the CPU → `annotate()`: `posture_state()` per person →
+3. Per frame: YOLO on the CPU (`conf=DET_CONF_MIN`) → `annotate()`: `posture_state()` per person →
    `PersonTracker.update()` (IDs, streaks, helper exemption, pose history,
    post-fall watch and bystanders) → labels drawn → `FrameRateMeter.tick()`.
 4. If no display frame is pending, the frame becomes a detached RGB QImage and
@@ -531,7 +556,8 @@ Vertebrate/
 
 The URFD clips (40 ADL, 30 falls × 2 cameras) are for offline evaluation. The
 legacy ZIP, when present, contains the old `src/vertebrate` package and its
-tests. Inspect `cleanup-legacy.ps1` targets before any use.
+tests. Inspect `cleanup-legacy.ps1` targets before any use; it preserves
+`tests/`, `docs/` and `tools/`.
 
 ### Component and code conventions
 
@@ -648,8 +674,11 @@ track IDs seen on >= 3 frames beyond `expected_people` (blank without it);
 `phantom_bystanders` = IDs counted near a fallen person that were seen on
 fewer than 3 frames. `v_hip_peak` and `view_quality` stay blank until Phase 3.
 Labels come from `--labels` (CSV or JSON), `--expected-label`,
-`--expected-people` or `--label-from-name`. `--det-conf` filters detections
-by box confidence at replay time only. The live app does not use `tools/`.
+`--expected-people` or `--label-from-name`. `--det-conf` (default
+`DET_CONF_MIN`, 0 = keep all) applies the app's box gate at replay time, and the
+cached keypoint confidences go to the tracker as live. Caches are extracted at
+Ultralytics' default 0.25 so one cache can be replayed at any gate. The live
+app does not use `tools/`.
 
 ### Testing protocol
 
@@ -671,13 +700,15 @@ Automated tests use `unittest` and need no camera:
 | `tests/test_ui_phase4.py` | 6 | Alarm ring, collapsible cards, caregiver receipts and diagnostics |
 | `tests/test_ui_phase5.py` | 6 | Fall log filters, details, live updates, retry and clear actions |
 | `tests/test_ui_phase6.py` | 7 | Focus rail, responsive layout, shortcuts, accessibility and Retry |
-| `tests/test_replay_harness.py` | 10 | Stale-watch fix (new fall after Posture cleared, brief clear keeps the watch), 15 fps resampling, byte-identical replay CSV, `id_switches`, `phantom_bystanders`, keypoint-confidence percentiles, extract-to-replay cache round trip |
-| **Total** | **58** | |
+| `tests/test_replay_harness.py` | 12 | Stale-watch fix (new fall after Posture cleared, brief clear keeps the watch), 15 fps resampling, byte-identical replay CSV, `id_switches`, `phantom_bystanders` (and the metric itself), the `--det-conf` gate, keypoint-confidence percentiles, extract-to-replay cache round trip |
+| `tests/test_tracking_v2.py` | 12 | Transient detections never bystanders, 3-frame bystanders counted, tentative streaks; one ID through a 0.3 s fall with a 2-frame dropout at 15/30 fps; no swap 1.0-1.5 torso lengths apart; widened gate (one-to-one, size, standing excluded); keypoint confidence masking |
+| **Total** | **72** | |
 
-The original 48 tests passed on macOS on 29 Nov 2026 using real PySide6. The 10
-Phase 0 tests (`test_replay_harness.py`) have not yet been run with the
-project's macOS environment; they passed in a Linux sandbox with a stand-in
-for PySide6, together with `test_fall_analysis.py` and `test_fall_log.py`.
+The original 48 tests passed on macOS on 29 Nov 2026 using real PySide6. The 24
+Fall Engine v2 tests (`test_replay_harness.py`, `test_tracking_v2.py`) have not
+yet been run with the project's macOS environment; they passed in a Linux
+sandbox with a stand-in for PySide6, together with `test_fall_analysis.py` and
+`test_fall_log.py`.
 The Case Desk checks run offscreen with simulated signals and isolated log
 and settings files. Bytecode compilation also passed with
 `.venv/bin/python -m compileall -q app.py app_modules tests`.
@@ -752,9 +783,13 @@ or the fall log.
 - **Hand to chest** is triggered by a phone or cup held at chest height.
 - **2D only:** a front-on camera cannot tell forward from backward; depth is
   guessed from body size.
-- **Tracker ID changes** during fast falls or when people overlap (box matching
-  only, no appearance model) give "type unclear: not seen standing first"; a
-  person hidden for more than 15 frames returns with a new ID.
+- **Tracker ID changes** when people overlap or during fast falls the widened
+  gate cannot match one-to-one (box and anchor matching only, no appearance
+  model) give "type unclear: not seen standing first"; a person hidden for more
+  than 15 frames returns with a new ID. The Phase 1 gate is tested on synthetic
+  falls only.
+- `DET_CONF_MIN` = 0.45 may drop a real person who is partly hidden or far
+  away; a dropped frame counts as a missed frame, not as standing.
 - A helper touching the fallen person can mix keypoints, which may read as
   movement.
 - Below about 5 fps a fast fall cannot be timed ("frame rate too low").
@@ -767,6 +802,3 @@ or the fall log.
 - Root weights are preferred; the manifest hash is not checked at startup.
 - No video-file input in the app, camera selector or recording. Recorded
   video can only be analysed offline with `tools/`.
-- `cleanup-legacy.ps1 -Apply` still lists `tools` among its legacy targets and
-  would archive and delete the active `tools/` folder. Do not run it with
-  `-Apply` until that target is removed.

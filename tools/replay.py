@@ -16,8 +16,9 @@ runtime/reports/replay.csv; "-" for the terminal), --labels (CSV or JSON with
 clip, expected_label, expected_people), --expected-label and
 --expected-people (defaults for clips without labels), --label-from-name
 (URFD names: "fall-..." -> fall, "adl-..." -> adl), --det-conf (drop
-detections below this box confidence before replay; default: keep all, as the
-app does today) and --quiet (hide the per-fall [analysis] lines).
+detections below this box confidence before replay; default DET_CONF_MIN, as
+the live app; 0 keeps every cached detection) and --quiet (hide the per-fall
+[analysis] lines). Cached keypoint confidences go to the tracker, as live.
 
 Columns (the person-fall columns describe the FIRST fall confirmed in the clip):
     clip, expected_label, expected_people  labels (blank when not given)
@@ -53,7 +54,7 @@ if str(REPO_DIR) not in sys.path:
     sys.path.insert(0, str(REPO_DIR))
 
 # common.py sets the offline Ultralytics flags; no window is created.
-from app_modules.common import posture_state  # noqa: E402
+from app_modules.common import DET_CONF_MIN, posture_state  # noqa: E402
 from app_modules.fallanalysis import highest_priority  # noqa: E402
 from app_modules.tracking import PersonTracker  # noqa: E402
 
@@ -126,7 +127,7 @@ def resample_indices(timestamps, fps: float | None) -> list[int]:
 
 # Replay -----------------------------------------------------------------------
 def replay_clip(cache: dict, fps: float | None = DEFAULT_FPS, expected_label: str = "",
-                expected_people: int | None = None, det_conf: float | None = None) -> dict:
+                expected_people: int | None = None, det_conf: float | None = DET_CONF_MIN) -> dict:
     """Run one cached clip through posture_state() + PersonTracker.update() and
     return its CSV row as a dict of strings."""
     width, height = (int(v) for v in cache["frame_size"][:2])
@@ -139,13 +140,13 @@ def replay_clip(cache: dict, fps: float | None = DEFAULT_FPS, expected_label: st
         a, b = int(cache["offsets"][i]), int(cache["offsets"][i + 1])
         boxes, box_conf = cache["boxes"][a:b], cache["box_confs"][a:b]
         keypoints, keypoint_conf = cache["keypoints_xy"][a:b], cache["keypoints_conf"][a:b]
-        if det_conf is not None:
+        if det_conf:  # the live app's model.predict(conf=DET_CONF_MIN)
             keep = box_conf >= det_conf
             boxes, keypoints, keypoint_conf = boxes[keep], keypoints[keep], keypoint_conf[keep]
         joints_list = list(keypoints)
         states = [posture_state(box, joints, width, height) for box, joints in zip(boxes, joints_list)]
         tracks = tracker.update(boxes, [state == "fallen" for state in states], joints_list, states,
-                                TIME_OFFSET_S + float(cache["timestamps"][i]))
+                                TIME_OFFSET_S + float(cache["timestamps"][i]), confs=list(keypoint_conf))
         for track in tracks:
             hits[track.id] = hits.get(track.id, 0) + 1
         confirmed = confirmed or bool(tracker.confirmed_ids())
@@ -236,7 +237,7 @@ def label_from_name(clip: str) -> str:
 
 # Command line -------------------------------------------------------------------
 def replay_all(paths, fps=DEFAULT_FPS, labels=None, default_label="", default_people=None,
-               from_name=False, det_conf=None, quiet=False) -> list[dict]:
+               from_name=False, det_conf=DET_CONF_MIN, quiet=False) -> list[dict]:
     caches = [load_cache(path) for path in paths]
     clips = [cache["clip"] for cache in caches]
     duplicates = sorted({clip for clip in clips if clips.count(clip) > 1})
@@ -270,7 +271,8 @@ def main(argv=None) -> int:
     parser.add_argument("--expected-label", default="", help="label for clips without one")
     parser.add_argument("--expected-people", type=int, help="people in view for clips without a count")
     parser.add_argument("--label-from-name", action="store_true", help='"fall-..." -> fall, "adl-..." -> adl')
-    parser.add_argument("--det-conf", type=float, help="drop detections below this box confidence")
+    parser.add_argument("--det-conf", type=float, default=DET_CONF_MIN,
+                        help=f"drop detections below this box confidence (default {DET_CONF_MIN}; 0 keeps all)")
     parser.add_argument("--quiet", action="store_true", help="hide the per-fall [analysis] lines")
     args = parser.parse_args(argv)
     rows = replay_all(find_caches(args.inputs), args.fps, load_labels(args.labels), args.expected_label,
