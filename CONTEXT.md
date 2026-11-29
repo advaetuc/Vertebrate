@@ -2,7 +2,7 @@
 
 **Role:** Repository-specific source of truth for engineers and coding agents.  
 **Active application:** `app.py` (launcher) + the `app_modules/` package.  
-**Reconciled:** 2026-11-29 through Case Desk Phase 6.\
+**Reconciled:** 2026-11-29 through Case Desk Phase 6 and Fall Engine v2 Phase 0.\
 **Handoff state:** see `HANDOFF.md` (status, open items, next steps).
 
 This document describes the inspected workspace. It distinguishes active code
@@ -168,7 +168,13 @@ Movement in the first `LANDING_S` = 1.5 s after confirmation is the landing and
 is ignored. Still time grows only on frames where the person is seen (gaps
 capped at 0.5 s); still ≥ `STILL_CRITICAL_S` = 15 s = critical. Got up =
 posture standing for ≥ 1 s with the hips ≥ 0.8 torso lengths above their height
-at confirmation. The watch is kept 10 s after recovery, then removed.
+at confirmation. The watch is kept 10 s after recovery, then removed. A watch
+whose person stops being confirmed without getting up ("Posture cleared") is
+removed once they have been unconfirmed for `WATCH_UNCONFIRMED_EXPIRE_S` = 2 s
+(`tracking.py`, equal to `END_GRACE_S`), so their next fall starts a fresh watch
+instead of inheriting the old stillness, bystanders and confirmation time.
+`Track.unconfirmed_since` holds when that started; a re-confirmation within
+2 s keeps the same watch.
 
 **People around (phase 2).** `update_bystanders()` runs every frame for each
 watched person with everyone else seen in that frame. Distance = floor point to
@@ -287,6 +293,8 @@ There is no database or user record schema. No snapshots or clips are saved.
 | Ultralytics settings | `runtime/logs/standalone-yolo/` | Offline settings |
 | Model weights | `yolo11n-pose.pt` at root or `models/` | Root checked first; Git-ignored |
 | URFD footage | `data/videos/urfd/` | 100 optional local clips for evaluation; Git-ignored |
+| Pose caches | `runtime/cache/poses/<clip>.npz` | Raw model output per clip from `tools/extract_poses.py`; Git-ignored |
+| Replay results | `runtime/reports/replay.csv` | One row per clip from `tools/replay.py` (default path); Git-ignored |
 
 ### Fall log
 
@@ -495,7 +503,10 @@ Vertebrate/
 │   ├── casepanel.py               # Case reports, stillness gauge and last-event link
 │   ├── urgencymeter.py            # Five-vertebra spine and three-rung priority ladder
 │   └── videoview.py, stattile.py, logomark.py   # Widgets
-├── tests/                         # unittest: frame signal, fall analysis, fall log
+├── tools/
+│   ├── extract_poses.py           # Offline: YOLO once per video -> .npz pose cache
+│   └── replay.py                  # Offline: cache -> posture + tracker -> one CSV row per clip
+├── tests/                         # unittest: frame signal, fall analysis, fall log, replay, UI
 ├── README.md                      # Setup and features for users
 ├── CONTEXT.md                     # This architecture and agent guide
 ├── HANDOFF.md                     # Current state, open items, next steps
@@ -507,6 +518,7 @@ Vertebrate/
 ├── cleanup-legacy.ps1             # Migration utility; -Apply is destructive
 ├── docs/
 │   ├── PROJECT_GUIDE.md           # Project walkthrough
+│   ├── FALL_ENGINE_BLUEPRINT_FINAL_V2.md  # Fall Engine v2 plan (Phases 0-5); only Phase 0 is built
 │   └── acknowledgements/          # Clinic acknowledgement letter (PDF)
 ├── output/
 │   └── pdf/
@@ -614,6 +626,31 @@ does not relicense them. Review Ultralytics and Qt terms before any release.
 This is a technical guide, not legal advice. Do not force-add weights, videos,
 `runtime/` or `.venv`.
 
+### Offline replay (Fall Engine v2 Phase 0)
+
+Two command-line scripts measure the analysis on recorded video without the
+window or a camera. `tools/extract_poses.py` runs the model once per video
+(offline flags set before Ultralytics is imported, weights from
+`local_weights()`, never downloaded; called as the camera thread calls it) and
+saves timestamps, frame size, boxes, box confidences, keypoints and keypoint
+confidences to `runtime/cache/poses/<clip>.npz`; `--skip-cam1` leaves out the
+URFD overhead clips. `tools/replay.py` keeps the first frame in each 1/fps
+slot of the clip's own timestamps (default 15 fps), feeds each frame through
+`posture_state()` and `PersonTracker.update()` exactly as `annotate()` does,
+and writes one CSV row per clip, sorted by clip name, with fixed number
+formats, so the same caches always give a byte-identical file. Columns:
+`clip, expected_label, expected_people, confirmed, fall_type, descent_s,
+v_hip_peak, view_quality, pattern, initial_priority, max_priority,
+longest_still_s, id_switches, phantom_bystanders, kp_conf_p10, kp_conf_p50`.
+The person-fall columns describe the first fall confirmed in the clip;
+`initial_priority` is the priority when its type settled; `id_switches` =
+track IDs seen on >= 3 frames beyond `expected_people` (blank without it);
+`phantom_bystanders` = IDs counted near a fallen person that were seen on
+fewer than 3 frames. `v_hip_peak` and `view_quality` stay blank until Phase 3.
+Labels come from `--labels` (CSV or JSON), `--expected-label`,
+`--expected-people` or `--label-from-name`. `--det-conf` filters detections
+by box confidence at replay time only. The live app does not use `tools/`.
+
 ### Testing protocol
 
 Automated tests use `unittest` and need no camera:
@@ -634,9 +671,13 @@ Automated tests use `unittest` and need no camera:
 | `tests/test_ui_phase4.py` | 6 | Alarm ring, collapsible cards, caregiver receipts and diagnostics |
 | `tests/test_ui_phase5.py` | 6 | Fall log filters, details, live updates, retry and clear actions |
 | `tests/test_ui_phase6.py` | 7 | Focus rail, responsive layout, shortcuts, accessibility and Retry |
-| **Total** | **48** | |
+| `tests/test_replay_harness.py` | 10 | Stale-watch fix (new fall after Posture cleared, brief clear keeps the watch), 15 fps resampling, byte-identical replay CSV, `id_switches`, `phantom_bystanders`, keypoint-confidence percentiles, extract-to-replay cache round trip |
+| **Total** | **58** | |
 
-The 48-test suite passed on macOS on 29 Nov 2026 using real PySide6.
+The original 48 tests passed on macOS on 29 Nov 2026 using real PySide6. The 10
+Phase 0 tests (`test_replay_harness.py`) have not yet been run with the
+project's macOS environment; they passed in a Linux sandbox with a stand-in
+for PySide6, together with `test_fall_analysis.py` and `test_fall_log.py`.
 The Case Desk checks run offscreen with simulated signals and isolated log
 and settings files. Bytecode compilation also passed with
 `.venv/bin/python -m compileall -q app.py app_modules tests`.
@@ -673,7 +714,8 @@ or the fall log.
 7. Keep local footage, weights, `runtime/` and secrets out of Git.
 8. Never describe patterns as diagnoses, and never claim medical performance,
    fall causality, accuracy figures or hardware validation without evidence.
-   There is no evaluation runner yet.
+   The offline replay harness (`tools/`) reports labels per clip; it is not
+   an accuracy evaluation until it has been run on labelled real footage.
 9. Video labels stay ASCII. Discord and window text may use symbols.
 10. Update README, this file and `HANDOFF.md` in the same change when behavior,
     files or setup change.
@@ -700,7 +742,8 @@ or the fall log.
 
 - **Analysis validated on synthetic falls only.** No real-footage evaluation
   yet; expect wrong or unclear labels until a replay of the URFD clips and
-  staged falls has been checked.
+  staged falls has been checked (`tools/replay.py`; the clips are not in this
+  workspace yet).
 - **Slip read as trip:** in a synthetic 0.6 s slip at 15 fps the hips land one
   frame (0.067 s) before the hands; the 0.1 s tie window and "hands win a tie"
   make it a trip on 8 of 8 noise seeds.
@@ -722,4 +765,8 @@ or the fall log.
   not resent. Discord credentials are stored in plain text.
 - A fall in progress when the app crashes is not logged.
 - Root weights are preferred; the manifest hash is not checked at startup.
-- No video-file input, camera selector, recording or evaluation runner.
+- No video-file input in the app, camera selector or recording. Recorded
+  video can only be analysed offline with `tools/`.
+- `cleanup-legacy.ps1 -Apply` still lists `tools` among its legacy targets and
+  would archive and delete the active `tools/` folder. Do not run it with
+  `-Apply` until that target is removed.

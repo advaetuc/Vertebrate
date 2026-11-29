@@ -21,21 +21,26 @@ falls. See [`CONTEXT.md`](CONTEXT.md) for architecture and agent rules and
 | Case Desk Phase 4 | Alarm ring, collapsible cards, delivery receipts and diagnostics verified offscreen |
 | Case Desk Phase 3 | Spine, priority ladder, per-person case rows and Fall log link verified offscreen |
 | Case Desk Phase 2 | State-reactive reticle, high-contrast watermark and fixed-height banner verified offscreen |
-| Automated checks | All 48 tests and bytecode compilation passed on macOS |
+| Fall Engine v2 Phase 0 | Stale post-fall watch fixed; `tools/extract_poses.py` and `tools/replay.py` built. Not committed; not yet run on macOS |
+| Automated checks | The original 48 tests and bytecode compilation passed on macOS. The 10 new Phase 0 tests passed only in a Linux sandbox with a stand-in for PySide6 |
 
 ## Do these first
 
-1. Camera retest: person A stands fully in view, then falls (onto a mat); person
+1. Run `.venv/bin/python -m unittest discover -s tests -v` (58 tests),
+   `.venv/bin/python -m compileall -q app.py app_modules tests tools` and
+   `git diff --check` on macOS, then commit Phase 0.
+2. Camera retest: person A stands fully in view, then falls (onto a mat); person
    B stands about two body lengths away. Check A's label
    (`FALL CONFIRMED (<pattern>)`), B's label (`- near #<A>`), the Cases card,
    the banner, the Fall log row (Priority, Type, After the fall, Help) and the
    Discord message. Keep the terminal's `[analysis] #…` line.
-2. Check whether GitHub has the latest `main` commits and push if needed.
+3. Check whether GitHub has the latest `main` commits and push if needed.
 
 ## Recent changes (newest first)
 
 | When | Change |
 |---|---|
+| 29 Nov | Fall Engine v2 Phase 0: a watch that loses confirmation without a recovery now expires after 2 s, so the next fall starts clean (the 29 Nov rows 4-5 leak); offline `tools/extract_poses.py` + `tools/replay.py`; `tests/test_replay_harness.py` (10 tests). |
 | 29 Nov | Completed Case Desk with Focus mode, keyboard shortcuts, accessible control names and camera Retry. |
 | 29 Nov | Added Fall log priority filters, a live row above history, event details and inline read-error recovery. |
 | 29 Nov | Added the local alarm ring, collapsible secondary cards, caregiver receipts and diagnostics with a saved Motion toggle. |
@@ -65,15 +70,18 @@ Full list with evidence: *Current known limitations* in `CONTEXT.md`.
   hands, and the 0.1 s tie rule lets the hands win (`TIE_S`, `fall_pattern()`).
 - **Phone or cup at chest height** triggers "Hand to chest" (Critical).
 - **Tracker ID changes** during fast falls make the type "unclear".
+- **`cleanup-legacy.ps1` still targets `tools`**: `-Apply` would archive and
+  delete the new `tools/` folder. Remove that target before anyone runs it.
 - **Open decision:** should "no movement for 15 s" or a collapse ring the siren
   at once instead of waiting for the alarm delay?
 
 ## Next steps
 
-1. Place the 100 URFD clips in `data/videos/urfd/` before running a replay
-   script. The folder is local-only and may be absent in a fresh clone. Replay
-   the clips through the same pipeline and write one CSV row per clip
-   (confirmed, type, pattern, priority, timing).
+1. Place the 100 URFD clips in `data/videos/urfd/` (local-only; absent here),
+   then `.venv/bin/python tools/extract_poses.py data/videos/urfd --skip-cam1`
+   and `.venv/bin/python tools/replay.py runtime/cache/poses --label-from-name
+   --expected-people 1` (writes `runtime/reports/replay.csv`). Then start
+   blueprint Phase 1 (`docs/FALL_ENGINE_BLUEPRINT_FINAL_V2.md`).
 2. With that data, fix the slip/trip tie rule (tie only within one frame; hands
    win only when the arms clearly reached out) and re-run every test.
 3. Record a few safe staged falls of each kind and check the labels.

@@ -11,6 +11,9 @@ TRACK_MAX_CENTER_SHIFT = 0.35  # or: centre moved less than this share of the bo
                                # (a falling person's box changes shape, so overlap alone is weak)
 TRACK_MAX_MISSES = 15         # frames a person may go undetected before their ID is dropped
 ALERT_HOLD_MISSES = 3         # a confirmed person stays confirmed through this many missed frames
+WATCH_UNCONFIRMED_EXPIRE_S = 2.0  # a post-fall watch with no recovery ends after this long
+                                  # unconfirmed ("Posture cleared"), matching END_GRACE_S, so
+                                  # the person's next fall starts with a fresh watch
 
 
 def box_iou(a, b) -> float:
@@ -33,7 +36,7 @@ def center_shift(a, b) -> float:
 class Track:
     """One person followed across frames, with their own fallen-frame streak
     and the last few seconds of their poses (for fall analysis)."""
-    __slots__ = ("id", "box", "streak", "misses", "history", "watch", "helping")
+    __slots__ = ("id", "box", "streak", "misses", "history", "watch", "helping", "unconfirmed_since")
 
     def __init__(self, track_id: int, box):
         self.id = track_id
@@ -43,6 +46,7 @@ class Track:
         self.history = PoseHistory()  # last ~8 s of this person's keypoints (fallanalysis.py)
         self.watch: PostFallWatch | None = None  # what they do after a confirmed fall
         self.helping = False  # kneeling/crouching beside someone who fell (not a fall)
+        self.unconfirmed_since: float | None = None  # when a watched, unrecovered fall stopped being confirmed
 
     @property
     def confirmed(self) -> bool:
@@ -125,6 +129,19 @@ class PersonTracker:
                       for track in self.tracks
                       if id(track) in seen and track.history.latest is not None and track.history.latest.t == t]
         for track in self.tracks:
+            # A fall whose posture cleared without the person getting up ends once
+            # unconfirmed for WATCH_UNCONFIRMED_EXPIRE_S (the fall log ends it after
+            # END_GRACE_S): otherwise their next fall would reuse this watch and
+            # inherit its stillness, bystanders and confirmation time.
+            if track.confirmed:
+                track.unconfirmed_since = None
+            elif track.watch is not None and track.watch.recovered_at is None:
+                if track.unconfirmed_since is None:
+                    track.unconfirmed_since = t
+                if t - track.unconfirmed_since >= WATCH_UNCONFIRMED_EXPIRE_S:
+                    track.watch = None
+                    track.unconfirmed_since = None
+                    continue
             if track.confirmed and (track.watch is None or track.watch.recovered_at is not None):
                 track.watch = PostFallWatch(t, track.history)
             elif track.watch is not None:

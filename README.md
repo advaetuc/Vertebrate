@@ -370,11 +370,19 @@ reading?** for the signs behind the estimate. After an event ends, the
   `[analysis] #1: sudden (0.52 s), pattern slip [...]; priority urgent; body
   scale 91 px (standing frames); others: #2 3.1 torso lengths away (nearby)`.
   Send this line when reporting a wrong label.
-- **Automated tests** (48 tests on macOS, including offscreen Qt GUI tests),
-  from the project folder:
+- **Automated tests** (58 tests, including offscreen Qt GUI tests; the 10
+  replay-harness tests are new and not yet run on macOS), from the project
+  folder:
   `.venv/bin/python -m unittest discover -s tests -v` on macOS, or
   `.venv\Scripts\python.exe -m unittest discover -s tests -v` on Windows.
   Live-camera verification of the completed Case Desk is pending.
+- **Offline replay of recorded video** (no window, no camera, never downloads):
+  first cache the model's output once per clip, then replay the cache through
+  the same posture rules and tracker as the app, one CSV row per clip:
+  `.venv/bin/python tools/extract_poses.py data/videos/urfd --skip-cam1`, then
+  `.venv/bin/python tools/replay.py runtime/cache/poses --label-from-name --expected-people 1`.
+  The result goes to `runtime/reports/replay.csv`; the same caches always give
+  the same file. See *Offline replay* in `CONTEXT.md` for the columns.
 
 ## Workspace after cleanup
 
@@ -382,6 +390,7 @@ reading?** for the signs behind the estimate. After an event ends, the
 app.py                       Launcher
 app_modules/                 All application code
 tests/                       Automated tests (unittest, no camera)
+tools/                       Offline pose extraction and replay (not used by the app)
 AGENTS.md                    Entry point for coding agents
 README.md                    This file
 CONTEXT.md                   Architecture and maintenance guide
@@ -394,6 +403,7 @@ THIRD_PARTY_NOTICES.md       Dependency and model license scope
 models/                      Local weights and provenance
 docs/
   PROJECT_GUIDE.md           Project walkthrough
+  FALL_ENGINE_BLUEPRINT_FINAL_V2.md  Fall Engine v2 plan; Phase 0 built
   acknowledgements/          Project acknowledgement letter
 data/videos/                 Optional local-only footage (Git-ignored)
 runtime/                     Logs, settings, webhook file; Git-ignored
