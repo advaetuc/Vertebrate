@@ -41,6 +41,7 @@ the only optional network use is a text alert to caregivers on Discord.
 - `app_modules/tracking.py` — per-person tracking (`PersonTracker`): IDs and each person's 5-frame fall check.
 - `app_modules/fallanalysis.py` — fall analysis: each person's last 8 s of keypoints (`PoseHistory`, measured in torso lengths so near and far people compare) and the detector's real frame rate (`FrameRateMeter`), movement after a fall, people around, sudden vs gradual and the priority of each fall.
 - `app_modules/casepanel.py` and `urgencymeter.py` — the Cases sidebar, case rows, stillness gauge, and spine and priority meters.
+- `app_modules/alarmring.py` and `diagnostics.py` — the local alarm countdown ring and the header diagnostics popover.
 - `app_modules/falllogdialog.py`, `videoview.py`, `stattile.py`, and `logomark.py` — other UI widgets.
 - `app_modules/common.py` — shared Qt imports, posture rules, video labels, and the Case Desk palette, focus styles, priority glyphs, and estimate labels.
 - `app_modules/motion.py` — banner and reticle transition durations and the saved reduced-motion preference.
@@ -150,13 +151,13 @@ file is not deleted: it is moved to `runtime/logs/falls/cleared/` with the date
 and time in its name, so it can be restored by moving it back. A fall that is
 being detected at that moment is not affected and is logged when it ends.
 
-### Emergency alarm
+### Local alarm
 
-In the sidebar's **Emergency alarm** card, set **Ring if fallen for** to the number of seconds a person may
-stay fallen before a loud siren rings on this device; choose **Off** (0) to
-disable it. The setting is remembered. While a fall is detected the banner
-counts down; when the alarm rings, the window comes to the front and a
-**Silence alarm** button appears. The alarm stops on its own when the person
+In the sidebar's **Local alarm** card, set **Ring if fallen for** to the number
+of seconds a person may stay fallen before a loud siren rings on this device.
+Choose **Off** (0) to disable it. The setting is remembered. The ring and
+banner show the countdown. When the alarm rings, the window comes to the
+front and **Silence alarm** appears in both places. The alarm stops when the person
 gets up, and ring/silence times are added to the fall log. Keep the device's
 volume up: the app cannot override a muted speaker. The siren sounds only on
 this device; to also reach people elsewhere, set up caregiver alerts.
@@ -169,6 +170,8 @@ nobody nearby responds, when the alarm rings and when the fall ends or they get
 up. Each message names the person (`#2`) and carries the priority colour, how
 they fell, who is around, the time, how long they have been down and the
 location with a Google Maps link. No images or video are ever sent.
+
+Expand **Caregiver alerts** to see the latest timestamped send receipt.
 
 1. In Discord, make a channel for the caregivers (or use an existing one).
 2. Choose how to connect:
@@ -309,9 +312,10 @@ fall log's new *Help* column shows, for example, "#1 with them after 6 s" or
 
 ### Frame rate and pose history
 
-The **Frames / second** tile shows how many frames the detector actually
-processes per second (hover it for the model time per frame). The terminal
-prints the same every 10 seconds as `[performance] …`, and each camera session
+Expand **Stats & Location** for detector FPS, people in view, posture events
+today, and location. The header **Diagnostics** button opens a 30-second FPS
+graph, median model time, history frame count, and the saved **Motion** toggle.
+The terminal prints detector timing every 10 seconds as `[performance] …`, and each camera session
 adds one row to `runtime/logs/performance/<device>.csv` (median and slowest
 rate, model time, frame size, system). Numbers only; never images.
 

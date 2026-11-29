@@ -244,12 +244,23 @@ class CaregiverDialog(QDialog):
         self.notifier = notifier
         self.device = device
         self.setWindowTitle("Caregiver alerts · Discord")
-        self.setMinimumWidth(620)
+        self.setMinimumWidth(660)
         config = load_caregiver_config(notifier.settings)
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(24, 22, 24, 20)
-        layout.setSpacing(12)
-        layout.addWidget(make_label("Caregiver alerts", 22, QFont.Weight.Bold))
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(20, 18, 20, 16)
+        outer.setSpacing(10)
+        outer.addWidget(make_label("Caregiver alerts", 22, QFont.Weight.Bold))
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        body = QWidget()
+        body.setObjectName("sideInner")
+        layout = QVBoxLayout(body)
+        layout.setContentsMargins(0, 0, 8, 0)
+        layout.setSpacing(8)
+        scroll.setWidget(body)
+        outer.addWidget(scroll, 1)
         layout.addWidget(make_label(
             "Post a message to a Discord channel when a fall is detected, when the alarm rings and when "
             "the fall ends. Messages include this device’s name, times and location — "
@@ -294,6 +305,9 @@ class CaregiverDialog(QDialog):
                                  "“Send Messages” and “Embed Links”. Channel ID: enable Developer Mode, "
                                  "right-click the channel › Copy Channel ID.", 12, obj="muted", wrap=True))
         layout.addWidget(self.bot_box)
+        layout.addWidget(make_label(
+            "Credentials are stored in plain text in this user's settings on this computer.",
+            12, obj="muted", wrap=True))
 
         layout.addWidget(caption("Ping"))
         self.mention = QLineEdit(config["mention"])
@@ -301,15 +315,27 @@ class CaregiverDialog(QDialog):
         layout.addWidget(self.mention)
 
         layout.addWidget(caption("Send a message when"))
+        self.on_critical = QCheckBox(
+            "Critical alerts (no movement 15 s, collapse, hand near chest) — always on when alerts are enabled")
+        font = QFont(self.on_critical.font())
+        font.setPixelSize(12)
+        self.on_critical.setFont(font)
+        self.on_critical.setChecked(True)
+        self.on_critical.setEnabled(False)
+        layout.addWidget(self.on_critical)
+        layout.addWidget(make_label(
+            "The separate critical alert covers no movement. Collapse and hand-near-chest estimates "
+            "appear in fall messages when those messages are enabled.", 12, obj="muted", wrap=True))
         self.on_fall = QCheckBox("A fall is detected")
-        self.on_alarm = QCheckBox("The emergency alarm rings")
+        self.on_alarm = QCheckBox("The local alarm rings")
         self.on_end = QCheckBox("The fall ends (person up, silenced or camera stopped)")
         for box, key in ((self.on_fall, "on_fall"), (self.on_alarm, "on_alarm"), (self.on_end, "on_end")):
             box.setChecked(config[key])
             layout.addWidget(box)
+        layout.addStretch()
 
         self.status = make_label("", 13, obj="muted", wrap=True)
-        layout.addWidget(self.status)
+        outer.addWidget(self.status)
         buttons = QHBoxLayout()
         self.test_button = QPushButton("Send test message")
         self.test_button.setObjectName("ghost")
@@ -321,7 +347,8 @@ class CaregiverDialog(QDialog):
         buttons.addStretch()
         buttons.addWidget(cancel)
         buttons.addWidget(save)
-        layout.addLayout(buttons)
+        outer.addLayout(buttons)
+        self.resize(660, min(690, self.screen().availableGeometry().height() - 48))
 
         self.mode.currentIndexChanged.connect(self._mode_changed)
         self.test_button.clicked.connect(self.send_test)
@@ -352,7 +379,6 @@ class CaregiverDialog(QDialog):
         bot = self.mode.currentData() == "bot"
         self.bot_box.setVisible(bot)
         self.webhook_box.setVisible(not bot)
-        self.adjustSize()
 
     @Slot()
     def send_test(self):

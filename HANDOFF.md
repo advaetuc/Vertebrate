@@ -16,9 +16,10 @@ for users: [`README.md`](README.md).
 | Location watermark, fall log, emergency alarm, Discord alerts (fixed channel) | Working |
 | Fall analysis: movement after a fall, people around, sudden vs gradual, patterns, priority | Built; reaches the window since 25 Nov; needs a camera retest |
 | Clear log | Built 25 Nov; needs a look on a real screen |
+| Case Desk Phase 4 | Alarm ring, collapsible cards, delivery receipts and diagnostics verified offscreen |
 | Case Desk Phase 3 | Spine, priority ladder, per-person case rows and Fall log link verified offscreen |
 | Case Desk Phase 2 | State-reactive reticle, high-contrast watermark and fixed-height banner verified offscreen |
-| Automated tests (`tests/`, 29 tests) | All 29 passed on macOS with real PySide6 |
+| Automated tests (`tests/`, 35 tests) | All 35 passed on macOS with real PySide6 |
 
 ## Do these first
 
@@ -33,6 +34,7 @@ for users: [`README.md`](README.md).
 
 | When | Change |
 |---|---|
+| 29 Nov | Added the local alarm ring, collapsible secondary cards, caregiver receipts and diagnostics with a saved Motion toggle. |
 | 29 Nov | Added the Cases sidebar with the spine and priority ladder, per-person disclosures, and the last-event link. |
 | 29 Nov | Added the Case Desk reticle, watermark scrim and fixed-height banner. The status clock now refreshes the countdown. |
 | 29 Nov | Added the Case Desk visual foundation and tests for GUI metadata and motion. |

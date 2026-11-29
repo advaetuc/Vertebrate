@@ -333,7 +333,10 @@ ring. The banner and reticle use GUI-only priority glyphs from `common.py`
 and one-shot transitions from `MotionController`. The controller stores
 `ui/reduced_motion` in the per-user Vertebrate settings.
 
-- **Header:** logo mark, product name, device chip, live clock, state pill.
+- **Header:** logo mark, product name, device chip, live clock, state pill,
+  and Diagnostics. `DiagnosticsPopover` uses `stats_ready` for model timing,
+  history frame count and a 30-second FPS sparkline. The one-second clock
+  checks for stale readings. The Motion toggle saves the existing preference.
 - **Main column:** a fixed-height status banner, the live view and Start
   monitoring / Stop / Fall log buttons. `VideoView` draws corner brackets
   during monitoring, lengthens them with the detected streak, and draws a
@@ -341,7 +344,9 @@ and one-shot transitions from `MotionController`. The controller stores
   shows the priority, time down and alarm countdown during a fall. A steady
   red **Local alarm** banner and **Silence alarm** button accompany the siren.
 - **Sidebar (scrolls on small windows):** Status and **Cases**, followed by
-  live stats, Location, the emergency alarm setting, and Caregiver alerts.
+  Local alarm and collapsible Caregiver alerts and Stats & Location cards.
+  `AlarmRing` displays the current alarm state beside the delay controls.
+  Caregiver alerts shows a timestamped sending, delivered, or failed receipt.
   `CasePanel` displays the leading person's streak, then the event priority
   ladder and per-person reports sorted by priority and ID. Rows preserve
   their disclosure state as reports change. The last-event link opens the
@@ -352,7 +357,7 @@ monitoring, fall, alarm, stopping, error. The one-second clock refreshes
 elapsed and countdown text. The banner fades once when its state or priority
 changes, and the reticle animates only when its bracket target changes.
 
-### Emergency alarm
+### Local alarm
 
 **Ring if fallen for** (0–600 s, 0 = Off, default 30 s) is saved with
 `QSettings`. `check_alarm()` runs every 250 ms while the camera is on and on
@@ -467,8 +472,10 @@ Vertebrate/
 │   ├── falllog.py                 # FallLog: events, CSV, clear()
 │   ├── falllogdialog.py           # Fall log window, Clear log
 │   ├── caregivers.py              # Discord notifier and setup dialog
+│   ├── diagnostics.py             # Worker timing sparkline and motion toggle
 │   ├── locationfeed.py            # GPS receiver / OS location
 │   ├── alarmsound.py              # Siren
+│   ├── alarmring.py                # Local alarm countdown and ringing indicator
 │   ├── casepanel.py               # Case reports, stillness gauge and last-event link
 │   ├── urgencymeter.py            # Five-vertebra spine and three-rung priority ladder
 │   └── videoview.py, stattile.py, logomark.py   # Widgets
@@ -608,9 +615,10 @@ Automated tests use `unittest` and need no camera:
 | `tests/test_ui_foundation.py` | 6 | GUI metadata coverage, motion settings, instant updates and keyed interruption |
 | `tests/test_ui_phase2.py` | 7 | Offscreen banner, frame updates, reticle transitions and watermark |
 | `tests/test_ui_phase3.py` | 6 | Offscreen spine and ladder, stillness, case updates and Fall log link |
-| **Total** | **29** | |
+| `tests/test_ui_phase4.py` | 6 | Alarm ring, collapsible cards, caregiver receipts and diagnostics |
+| **Total** | **35** | |
 
-All 29 tests passed on macOS on 29 Nov 2026 using
+All 35 tests passed on macOS on 29 Nov 2026 using
 `.venv/bin/python -m unittest discover -s tests -v`, including the frame signal
 tests with real PySide6.
 Add focused tests for every change to posture rules, tracking, analysis or the
