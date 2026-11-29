@@ -1,9 +1,9 @@
 # VERTEBRATE — Fall Engine v2 Final Architectural Blueprint
 
-**Status:** Final implementation blueprint (reconciled with codebase inspection + architectural peer review). Ready for phased execution by Codex / Claude Code.  
+**Status:** Final implementation blueprint (reconciled with codebase inspection + architectural peer review). Ready for phased execution by Codex / Claude Code. **Rev 2 (29 Nov 2026):** adds the single-notification policy (§4.6, Phase 5, §7) and corrects the monotonic-safety wording (§2.1, §4.5).  
 **Supersedes:** `docs/FALL_ENGINE_BLUEPRINT_V2.md` (draft).  
 **Target codebase:** `app.py` + `app_modules/` (Python 3.12, pure NumPy + OpenCV + Ultralytics YOLO11n-pose + PySide6 Case Desk UI).  
-**Non-negotiable contracts:** Local CPU-only, offline weights, `CameraThread.frame_ready(QImage, bool, int, int, int, list, object)` unchanged, `FallLog` 26-column CSV schema unchanged, `posture_state()` / `fallen_geometry()` / `too_close()` rules untouched (`CONTEXT.md §5`), all 48 existing tests stay green.
+**Non-negotiable contracts:** Local CPU-only, offline weights, `CameraThread.frame_ready(QImage, bool, int, int, int, list, object)` unchanged, `FallLog` 26-column CSV schema unchanged, `posture_state()` / `fallen_geometry()` / `too_close()` rules untouched (`CONTEXT.md §5`), all 48 existing tests stay green, **except** the few that assert the superseded Discord timing (first alert at confirmation, separate end message), which Phase 5 rewrites explicitly (§4.6).
 
 ---
 
@@ -37,7 +37,7 @@ Inspecting live MacBook Air logs (`runtime/logs/falls/Advaets-MacBook-Air.csv`, 
 
 ## 2. Hard Design & Safety Invariants
 
-1. **Monotonic Safety Property (Mandatory Property Test):** Replacing any known field in a `PostFallWatch` report with `None` / `"unclear"` / `Unknown` **must never lower** `priority_of(report)`. Uncertainty never downgrades safety.
+1. **Monotonic Safety Property (Mandatory Property Test):** Replacing a known field in a `PostFallWatch` report with `None` / `"unclear"` / `Unknown` must obey three rules: (a) it can **never** turn `urgent` into `check` or `recovered`; (b) it can **never** lower a stillness-based `critical`; (c) it **may** remove a pattern-evidence escalation (`collapse` / `chest` → `critical`), leaving `urgent`, the floor for unexplained falls. Uncertainty never moves a case toward `check` / `recovered`.
 2. **15 fps Physical Resolution Budget:** At 15 fps, a 0.4–1.0 s fall spans only 6–15 frames. Therefore:
    - **Forbidden features:** impact jerk, deceleration spikes, 1-frame `0.08 s` inter-part deltas, elbow-extension angle (adds two noisy joints), and undefined composite intensity scores (`I`).
    - **Required conditioning:** compute velocities via **windowed least-squares slopes over $\ge 0.3\text{ s}$** (~5 frames at 15 fps); time part landings at **50% of drop** (steepest slope); apply a **centered 3-point median filter** at analysis time (equal lag on all joints; preserves inter-part ordering — do **not** use speed-adaptive One-Euro filtering on pattern timing).
@@ -46,10 +46,12 @@ Inspecting live MacBook Air logs (`runtime/logs/falls/Advaets-MacBook-Air.csv`, 
 5. **Protected Core Rules (`CONTEXT.md §5`):** Do not modify `posture_state()`, `fallen_geometry()`, `too_close()`, or the 5-frame same-person confirmation rule. Apply confidence masking strictly inside `PoseHistory` and analysis helpers.
 6. **Honest Elapsed Stillness:** `still_s` must remain honest elapsed seconds since the last verified purposeful movement (no leaky integrator that distorts the displayed `"NO MOVEMENT 16 s"` timer).
 7. **Zero New Heavy Dependencies:** Pure NumPy + existing OpenCV/Ultralytics/PySide6. Do not add SciPy or Hungarian solvers.
+8. **One Notification Per Person-Fall:** Caregivers receive exactly one Discord message per person per fall (§4.6). A person who is still down is never left un-notified until their fall ends: `urgent` and `critical` falls are notified by time triggers, not by the end of the fall.
+9. **Unknown Outcome Is Never `Recovered`:** A notification may say `Recovered` only when the person was positively seen standing (`recovered` status). Lost track, camera stop, error or app close map to `Check` or higher, never to `Recovered`.
 
 ---
 
-## 3. Target System Architecture (4 Clean Subsystems + Measurement Rig)
+## 3. Target System Architecture (4 Clean Subsystems + Notification Policy + Measurement Rig)
 
 ```text
 [Offline Rig: Phase 0]
@@ -84,6 +86,13 @@ Inspecting live MacBook Air logs (`runtime/logs/falls/Advaets-MacBook-Air.csv`, 
   [4] Pure Monotonic Triage + Stateful Dwell (fallanalysis.py)
       • priority_of(report): pure function, monotonic under Unknown
       • PostFallWatch: immediate upgrade, 1.5 s downgrade dwell (no second dwell in FallLog)
+     │
+     ▼
+  [5] Single-Notification Planner (notifypolicy.py, wired in mainwindow.py — GUI thread)
+      • One Discord message per person-fall; no message at confirmation
+      • Check: wait for end of fall (sitting -> Check, standing -> Recovered)
+      • Urgent: send when the siren rings
+      • Critical from body kinetics: send 10 s after critical is declared
 ```
 
 ---
@@ -196,11 +205,43 @@ Every feature is explicitly `True`, `False`, or `None` (`Unknown`). Remove the u
   3. **`check` (positive benign evidence ONLY — never on uncertainty):**
      - `report["fall_type"] == "gradual"` AND `report["pattern"] == "controlled"` AND `not report["borderline"]` AND `report.get("start_posture") == "standing"` AND `not report.get("no_response")`.
   4. **`urgent`:** Everything else (`trip`, `slip`, `unsteady`, standalone `chest` while moving, `sudden/unclear`, `gradual/unclear`, `fall_type == "unclear"`, `borderline` controlled, or `no_response`).
-- **Monotonicity check:** Notice that replacing ANY known field (`fall_type`, `pattern`, `start_posture`, `borderline`, `status`) with `None` / `"unclear"` can ONLY move a case from `check` → `urgent` or keep it at `urgent`/`critical` — it can **never** move `critical` → `urgent` or `urgent` → `check`!
+- **Monotonicity check (corrected in Rev 2):** replacing a known field (`fall_type`, `start_posture`, `borderline`) with `None` / `"unclear"` can only move `check` → `urgent` (never the reverse), and can never produce `recovered`. Replacing `pattern` with `"unclear"` **can** remove the `collapse` / `chest` escalation (`critical` → `urgent`); that is allowed because `urgent` is the floor for unexplained falls (§2.1c). The earlier wording ("can never move `critical` → `urgent`") was false for pattern-driven criticals and would make the Phase 4 property test impossible to pass.
+- **New optional report keys (Rev 2, for §4.6):** `critical_basis` (pure helper: `"stillness"` when `status == "still"` or the earlier-stillness `critical` flag is set; `"kinetics"` when `priority_of` is `critical` only through the collapse / chest rules; else `None`) and `posture_now` (`"lying"`, `"sitting"`, `"standing"` or `"unknown"`; `standing` iff `recovered_at` is set, `sitting` iff the last `SIT_HOLD_S = 1.0 s` of samples were all non-fallen and not recovered, `unknown` iff not seen for `POSTURE_SEEN_S = 1.0 s`). Existing keys are unchanged.
 - **Stateful Downgrade Dwell (`PostFallWatch`):**
   - Store `self._priority_held` and `self._downgrade_since` on `PostFallWatch`.
   - Upgrades (`check` → `urgent` → `critical`, or any → `recovered`) apply **immediately**.
   - Downgrades (e.g. `critical` → `urgent` when movement resumes) require `PRIORITY_DWELL_S = 1.5 s` of continuous lower raw priority before committing, eliminating UI/banner flicker. `FallLog.priority_now()` adds no second dwell.
+
+### 4.6 Phase 5 — Single-Notification Policy (`app_modules/notifypolicy.py`, `mainwindow.py`, `caregivers.py`)
+
+**Goal:** caregivers get **one** message per person-fall, sent when it is accurate and useful, instead of today's fall / critical / moving-again / someone-with-them / nobody-responded / alarm / end messages.
+
+**Rules**
+- **Unit:** one notification per (`FallLog` event, person ID). A second person who falls during the same event gets their own message; one person's earlier message never silences another person's fall.
+- **No message at confirmation.** The first-alert hold (`_start_pending`, up to 1.5 s) existed only to delay that message and is removed in the same commit. All other message kinds are no longer sent; their facts (people around, help, nobody responded, siren rang) are folded into the one message.
+- **Route by the priority the person has when the trigger is evaluated** (`report["priority"]`, i.e. the dwell-held value from Phase 4):
+
+| Priority | When the one notification is sent | Label |
+|---|---|---|
+| `check` | When the fall **ends**, after monitoring whether the person recovered. Person sitting → `Check`; person standing (`recovered`) → `Recovered`; unknown → `Check` (never `Recovered`, §2.9). If the person is still down when the siren time is reached, the case is promoted to `urgent` and follows the `urgent` row. | `Check` / `Recovered` |
+| `urgent` | When the **siren rings**. If the fall ends before the siren, the one message is sent at the end using the outcome mapping above. | `Urgent` (or the end outcome) |
+| `critical`, basis `kinetics` | **10 s after critical was first declared** (`NOTIFY_CRITICAL_KINETIC_HOLD_S = 10.0`), provided priority is still `critical`. If it drops below `critical` before then, the timer is cancelled and the `urgent` / `check` row applies; if it re-escalates, the 10 s restarts. | `Critical` |
+| `critical`, basis `stillness` | Immediately when declared (the 15 s of stillness already was the wait). | `Critical` |
+| Any, but camera stop / camera error / app closing before a send | One message at that moment: outcome "monitoring stopped, outcome unknown", label no lower than `Urgent`. | `Urgent`+ |
+
+- **Siren time:** `effective_siren_s = alarm delay` if the delay is above 0, else `NOTIFY_DOWN_CAP_S = 30.0`, so `Off` never leaves a person down with no message. The siren itself is unchanged.
+- **Latch:** once a message is sent for a person-fall, nothing further is sent for it (no escalation message, no end message).
+- **Ping:** only for `Urgent` and `Critical`; `Check` and `Recovered` do not ping. The fixed-webhook mode keeps "no ping" as today.
+
+**Message content (one embed):** title `<emoji> <LABEL> — <pattern or fall type> — Person #N`; fields *Outcome* (e.g. "Got up after 25 s", "Sitting after 18 s", "Still down when the siren rang", "Not moving for 16 s"), *Peak priority*, *How they fell*, *People around / Help / Nobody responded* (read at send time), *Time down*, *Location + Google Maps link*, *Siren rang: yes/no*. No images or video, as today. Failures keep the existing `[caregivers]` stderr line and sidebar receipt; **no new CSV column** (26 columns unchanged).
+
+**Planner module (`notifypolicy.py`, pure Python, no Qt, injected clock):**
+- `NotifyPlanner` (one per person-fall) with `step(now, snapshot) -> Notification | None`; `snapshot` carries `priority`, `critical_basis`, `posture_now`, `fall_active`, `down_s`, `siren_delay_s`, `siren_rang`, `stop_reason`.
+- It stores the **last** report snapshot every frame. At fall end it uses that stored `posture_now`, because Phase 0 expires the `PostFallWatch` at the same moment (`WATCH_UNCONFIRMED_EXPIRE_S = 2.0 s` = `END_GRACE_S`), so the live watch can no longer be read.
+- Evaluation order each step: already sent → stop; `stop_reason` → send unknown-outcome; fall ended → send outcome label; `critical` (stillness → send, kinetics → run the 10 s hold); siren time reached (`urgent`, or `check` promoted) → send; otherwise wait.
+- `MainWindow` only builds the snapshot from `_aftermath`, `FallLog` and `check_alarm()` state and passes a sent `Notification` to `DiscordNotifier`; it holds no policy logic.
+
+**Docs updated in the same commit** (CONTEXT rule 10): README *Caregiver alerts* and *After a fall* sections, the CONTEXT message table and *GUI side of the analysis* paragraph, and HANDOFF.
 
 ---
 
@@ -215,14 +256,44 @@ Execute strictly one phase at a time. Every phase must leave `git diff --check`,
 | **Phase 2** | Upgrade `movement_score()` and `PostFallWatch.update()` in `fallanalysis.py`: core-weighted movement, adaptive jitter floor (`max(0.15, 2.5 * jitter)`), `0.35 s` time-based debounce, honest `still_s` reset only on sustained purposeful movement (`1.2 s` or `0.35` torso core shift), and `STILL_CRITICAL_BY_PATTERN`. | New `tests/test_stillness_v2.py`: still+jitter at 40/80/160 px torsos reaches 15 s; 0.2 s twitch does not reset `still_s`; 1.2 s purposeful movement resets `still_s`; `report()` keys preserved. | `feat(analysis): add core-weighted adaptive stillness detection with time-based debounce` |
 | **Phase 3** | Add pure-NumPy `app_modules/kinematics.py` (3-pt median, `>= 0.3 s` LSQ slope, `arccos` tilt with `0.35 * L0` mask, 50% crossing, view-quality ratio); upgrade `descent_analysis()`, `fall_pattern()`, and `gradual_pattern()` in `fallanalysis.py` to partition-complete descent + ternary rules with front-on abstention. | New `tests/test_kinematics_v2.py`: unit tests for lag/noise/front-on tilt/NaNs + synthetic matrix `{collapse, slip, trip, sit-down, controlled} × {0°, 45°, 90°} × {15, 30 fps} × 8 seeds` with **0 confident mislabels** (8/8 synthetic slips pass as `slip`, not `trip`). | `feat(analysis): add kinematics module, 50% crossings, view-quality gating, and ternary pattern rules` |
 | **Phase 4** | Upgrade `priority_of()` (pure, monotonic, positive-evidence `Check`, `COLLAPSE_STILL_S = 4.0 s`) + `1.5 s` downgrade dwell in `PostFallWatch`; add exhaustive monotonic safety property test; record tuned constants & evidence in `CONTEXT.md`, `HANDOFF.md`, `README.md`. | New `tests/test_triage_v2.py`: purity test, 1.5 s downgrade dwell test, exhaustive monotonic safety property test; full `unittest` + `compileall` + `git diff --check` green. | `feat(triage): add monotonic priority rules, downgrade dwell hysteresis, and safety property tests` |
+| **Phase 5** *(needs Phases 3–4)* | Add `app_modules/notifypolicy.py` (`NotifyPlanner`); add optional `critical_basis` / `posture_now` report keys in `fallanalysis.py`; wire `mainwindow.py` (snapshot -> planner -> one send) and collapse the message builder in `caregivers.py` to one message; remove `_start_pending`; update README / CONTEXT / HANDOFF. | New `tests/test_notify_policy.py` (injected clock, no Qt): (1) at most one send per (event, person) over every scenario; (2) `check` + standing -> `Recovered`, + sitting -> `Check`, + unknown -> `Check`; (3) `urgent` sends nothing before the siren and exactly one at siren time, siren `Off` uses `NOTIFY_DOWN_CAP_S`; (4) `urgent` ending before the siren -> one send at end; (5) kinetic `critical` sends at declared + 10.0 s, cancels if priority drops first, restarts on re-escalation; stillness `critical` sends at once; (6) `check` still down at siren time is promoted to `urgent`; (7) camera stop with nothing sent -> one send, label `>= Urgent`; (8) second person in the same event still notifies; (9) unknown posture never yields `Recovered`. Plus one offscreen `MainWindow` test with a stub notifier: fall confirmation produces **0** sends. Every existing test that asserted the old first-alert / end-message timing is rewritten and listed in the commit body; all other existing tests untouched; `unittest` + `compileall` + `git diff --check` green. | `feat(notify): send one caregiver notification per fall using check/urgent/critical timing rules` |
 
 ---
 
 ## 6. Post-Implementation Hardware Calibration Checklist (User-Run)
 
-After Phase 0 is merged (and again after Phase 4):
+After Phase 0 is merged (and again after Phases 4 and 5):
 1. Record a minimal local calibration set on your MacBook Air (kept out of Git under `data/videos/staged/`):
    - 1× 30 s motionless lying clip (verifies `Critical` stillness at 15 s).
    - 1× slow controlled sit-then-lie clip (verifies `Check` priority).
    - 1× staged trip, 1× staged slip, 1× staged collapse at **side-on (90°)** and **front-on (0°)** views.
 2. Run `tools/extract_poses.py` once to build `.npz` caches, then run `tools/replay.py` before and after Phases 1–4 to verify zero confident mislabels, reduced `id_switches`, zero `phantom_bystanders`, and clean `Check` / `Urgent` / `Critical` separation.
+3. After Phase 5, with a test Discord channel, record and confirm **exactly one** message per run:
+   - Slow controlled lie-down, then **sit up** -> one `Check` message after the fall ends.
+   - Slow controlled lie-down, then **stand up** -> one `Recovered` message.
+   - Staged trip, stay down until the siren rings -> one `Urgent` message at the siren.
+   - Staged trip, get up **before** the siren -> one outcome message at the end, none earlier.
+   - Staged collapse, stay motionless -> one `Critical` message about 10 s after `Critical` shows in the banner.
+   - Staged collapse, move within the first 10 s -> no `Critical` message; the `Urgent` / end rules apply instead.
+
+---
+
+## 7. Review Notes & Open Decisions (Rev 2)
+
+### 7.1 Assumptions made for the notification policy (confirm or change before Phase 5)
+1. **Unit is per person-fall,** not per `FallLog` event (§4.6), so a second person is never silenced.
+2. **Critical from stillness (15 s) sends immediately.** Your rule covered only critical from body kinetics (10 s).
+3. **`check` still down at the siren is promoted to `urgent`;** siren `Off` uses a 30 s cap (`NOTIFY_DOWN_CAP_S`).
+4. **`urgent` that ends before the siren still sends one message,** at the end, instead of none.
+5. **"Else Recovered" applies only when standing was positively seen.** Lost track or unknown ends as `Check` (§2.9).
+6. **The 10 s timer starts when `critical` is first declared** and is cancelled if priority drops below `critical`.
+
+### 7.2 Risks to accept knowingly
+- **No follow-up after the one message.** If an `urgent` person later lies still and becomes `critical`, caregivers get no second message. The local siren is the only escalation. Consider allowing one escalation message later.
+- **A failed send is the only message.** The existing three attempts are not resent. Consider a longer retry window for this single message.
+- **The 10 s hold buys little.** With `COLLAPSE_STILL_S = 4.0 s`, a kinetic `critical` is declared about 5–6 s after landing and notified at about 15–16 s, close to the 15 s stillness path. It mainly adds a cancel window.
+- **Caregiver event checkboxes become mostly vestigial** because only one message type remains; decide whether to hide them.
+
+### 7.3 Defects found in this blueprint while reviewing
+- **Fixed in Rev 2:** the monotonic-safety invariant and its §4.5 note claimed `critical` never drops to `urgent` when a field becomes unknown. That is false for `collapse` / `chest` (pattern-driven). Reworded in §2.1 and §4.5.
+- **Not changed, needs a decision:** in §4.5 the `chest` critical rule includes `fall_type == "sudden"`, but `chest` is only produced by `gradual_pattern()`, so that clause can never be true. Either drop it or allow `chest` on sudden falls.
