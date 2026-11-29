@@ -2,7 +2,7 @@
 
 **Role:** Repository-specific source of truth for engineers and coding agents.  
 **Active application:** `app.py` (launcher) + the `app_modules/` package.  
-**Reconciled:** 2026-11-29, against `main` at `23856bf`.\
+**Reconciled:** 2026-11-29 through Case Desk Phase 6.\
 **Handoff state:** see `HANDOFF.md` (status, open items, next steps).
 
 This document describes the inspected workspace. It distinguishes active code
@@ -338,7 +338,7 @@ and one-shot transitions from `MotionController`. The controller stores
 `ui/reduced_motion` in the per-user Vertebrate settings.
 
 - **Header:** logo mark, product name, device chip, live clock, state pill,
-  and Diagnostics. `DiagnosticsPopover` uses `stats_ready` for model timing,
+  Diagnostics, and Focus mode. `DiagnosticsPopover` uses `stats_ready` for model timing,
   history frame count and a 30-second FPS sparkline. The one-second clock
   checks for stale readings. The Motion toggle saves the existing preference.
 - **Main column:** a fixed-height status banner, the live view and Start
@@ -347,6 +347,8 @@ and one-shot transitions from `MotionController`. The controller stores
   full priority or alarm frame with a badge during an alert. The banner
   shows the priority, time down and alarm countdown during a fall. A steady
   red **Local alarm** banner and **Silence alarm** button accompany the siren.
+  Camera errors show **Retry** in that same position. It becomes enabled
+  once the previous camera worker has finished.
 - **Sidebar (scrolls on small windows):** Status and **Cases**, followed by
   Local alarm and collapsible Caregiver alerts and Stats & Location cards.
   `AlarmRing` displays the current alarm state beside the delay controls.
@@ -355,6 +357,15 @@ and one-shot transitions from `MotionController`. The controller stores
   ladder and per-person reports sorted by priority and ID. Rows preserve
   their disclosure state as reports change. The last-event link opens the
   Fall log while idle or monitoring between events.
+- **Focus mode:** `FocusRail` replaces the 360 px sidebar with a 56 px rail
+  for Start/Stop, case priority and count, alarm and Fall log. The header,
+  fixed-height banner and local-demo footer stay visible. The standard minimum
+  is 960×600. On narrower displays the window can fit the available width
+  and uses the rail below 920 px, restoring the manual choice when wider.
+
+Use **Ctrl+Return** for Start/Stop, **Ctrl+M** to silence a ringing alarm,
+**Ctrl+L** to open the Fall log, **F** to toggle Focus mode outside text,
+spin and combo inputs, and **Esc** to dismiss Diagnostics.
 
 `MainWindow.set_state()` drives the window from one state: idle, starting,
 monitoring, fall, alarm, stopping, error. The one-second clock refreshes
@@ -477,6 +488,7 @@ Vertebrate/
 │   ├── falllogdialog.py           # Fall log window, Clear log
 │   ├── caregivers.py              # Discord notifier and setup dialog
 │   ├── diagnostics.py             # Worker timing sparkline and motion toggle
+│   ├── focusrail.py               # Compact camera, case, alarm and log controls
 │   ├── locationfeed.py            # GPS receiver / OS location
 │   ├── alarmsound.py              # Siren
 │   ├── alarmring.py                # Local alarm countdown and ringing indicator
@@ -621,17 +633,19 @@ Automated tests use `unittest` and need no camera:
 | `tests/test_ui_phase3.py` | 6 | Offscreen spine and ladder, stillness, case updates and Fall log link |
 | `tests/test_ui_phase4.py` | 6 | Alarm ring, collapsible cards, caregiver receipts and diagnostics |
 | `tests/test_ui_phase5.py` | 6 | Fall log filters, details, live updates, retry and clear actions |
-| **Total** | **41** | |
+| `tests/test_ui_phase6.py` | 7 | Focus rail, responsive layout, shortcuts, accessibility and Retry |
+| **Total** | **48** | |
 
-All 41 tests passed on macOS on 29 Nov 2026 using
-`.venv/bin/python -m unittest discover -s tests -v`, including the frame signal
-tests with real PySide6.
-Add focused tests for every change to posture rules, tracking, analysis or the
-fall log. Then test with a real webcam: one person stands and falls while a
-second stands nearby; check the video labels, the `[analysis]` line, the
-Cases card, the banner, the fall log row and the Discord message. Mock and
-synthetic results are not physical-camera verification; never present them as
-accuracy figures.
+The 48-test suite passed on macOS on 29 Nov 2026 using real PySide6.
+The Case Desk checks run offscreen with simulated signals and isolated log
+and settings files. Bytecode compilation also passed with
+`.venv/bin/python -m compileall -q app.py app_modules tests`.
+
+Live-camera verification of the completed Case Desk is pending. That pass
+covers Start/Stop and Retry on hardware, video labels and the `[analysis]`
+line, the Cases card and banner, the local siren, the Fall log, and the Discord
+message. Add focused tests for changes to posture rules, tracking, analysis,
+or the fall log.
 
 ---
 

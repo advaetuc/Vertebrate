@@ -22,9 +22,9 @@ A local webcam fall monitor: it confirms a fall per person, describes how it hap
 ## One entry point. Three threads. A live view.
 
 `app.py` starts the application; all code is organised under `app_modules/`.
-The window is a dark control-room interface: green/red skeleton overlays with
-per-person labels on a live view, a status sidebar (urgency meter, people in
-view, frame rate, falls today, location, alarm setting, caregiver alerts), a
+The Case Desk window shows green/red skeleton overlays with per-person labels
+on a live view. Its sidebar shows cases, people in view, frame rate, posture
+events today, location, alarm settings and caregiver alerts. It has a
 live location/time watermark on a dark plate, a reticle that reacts to the
 monitoring state, and a fixed-height banner that shows fall priority and a
 steady **Local alarm** while the siren rings. It looks the same on Windows and
@@ -42,6 +42,7 @@ the only optional network use is a text alert to caregivers on Discord.
 - `app_modules/fallanalysis.py` — fall analysis: each person's last 8 s of keypoints (`PoseHistory`, measured in torso lengths so near and far people compare) and the detector's real frame rate (`FrameRateMeter`), movement after a fall, people around, sudden vs gradual and the priority of each fall.
 - `app_modules/casepanel.py` and `urgencymeter.py` — the Cases sidebar, case rows, stillness gauge, and spine and priority meters.
 - `app_modules/alarmring.py` and `diagnostics.py` — the local alarm countdown ring and the header diagnostics popover.
+- `app_modules/focusrail.py` — the 56 px rail for camera, case, alarm and Fall log controls.
 - `app_modules/falllogdialog.py`, `videoview.py`, `stattile.py`, and `logomark.py` — other UI widgets.
 - `app_modules/common.py` — shared Qt imports, posture rules, video labels, and the Case Desk palette, focus styles, priority glyphs, and estimate labels.
 - `app_modules/motion.py` — banner and reticle transition durations and the saved reduced-motion preference.
@@ -124,8 +125,25 @@ automatically. Prepare dependencies and weights before offline use.
 Click **Start monitoring**. Click **Stop** to release it. If camera 0 cannot open,
 close other camera applications and allow camera access (Windows: *Settings >
 Privacy & security > Camera*; macOS: *System Settings > Privacy & Security >
-Camera* for your terminal or editor). A stalled driver is reported while the
-window remains responsive.
+Camera* for your terminal or editor), then click **Retry** in the banner. A
+stalled driver is reported while the window remains responsive.
+
+### Focus mode and keyboard shortcuts
+
+Use **Focus mode** in the header to replace the sidebar with a 56 px rail and
+expand the video. The rail keeps camera controls, case priority and count,
+the local alarm, and the Fall log within reach. The header, banner and
+local-demo footer stay visible. The window normally has a 960×600 minimum.
+On narrow displays it can fit the available width and uses the rail below
+920 px.
+
+| Shortcut | Action |
+|---|---|
+| Ctrl+Return | Start or stop monitoring |
+| Ctrl+M | Silence the local alarm while it rings |
+| Ctrl+L | Open the Fall log |
+| F | Toggle Focus mode outside text, spin and combo inputs |
+| Esc | Close Diagnostics |
 
 ### Location watermark
 
@@ -352,9 +370,11 @@ reading?** for the signs behind the estimate. After an event ends, the
   `[analysis] #1: sudden (0.52 s), pattern slip [...]; priority urgent; body
   scale 91 px (standing frames); others: #2 3.1 torso lengths away (nearby)`.
   Send this line when reporting a wrong label.
-- **Automated tests** (no camera needed), from the project folder:
+- **Automated tests** (48 tests on macOS, including offscreen Qt GUI tests),
+  from the project folder:
   `.venv/bin/python -m unittest discover -s tests -v` on macOS, or
   `.venv\Scripts\python.exe -m unittest discover -s tests -v` on Windows.
+  Live-camera verification of the completed Case Desk is pending.
 
 ## Workspace after cleanup
 

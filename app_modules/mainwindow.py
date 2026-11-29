@@ -1,5 +1,6 @@
 """MainWindow class."""
-from PySide6.QtWidgets import QGraphicsOpacityEffect
+from PySide6.QtGui import QKeySequence, QScreen, QShortcut
+from PySide6.QtWidgets import QAbstractSpinBox, QGraphicsOpacityEffect, QPlainTextEdit, QTextEdit
 
 from .common import *  # shared Qt imports, constants, and helpers
 from .alarmring import AlarmRing
@@ -14,6 +15,7 @@ from .fallanalysis import (HISTORY_SECONDS, PATTERN_TEXT, PRIORITY_STYLE, TYPE_S
                            pattern_detail)
 from .falllog import FallLog
 from .falllogdialog import FallLogDialog
+from .focusrail import FocusRail
 from .locationfeed import LocationFeed
 from .logomark import LogoMark
 from .motion import BASE, MotionController
@@ -113,6 +115,9 @@ class _StatusBanner(QFrame):
 
 
 class MainWindow(QMainWindow):
+    MIN_WIDTH = 960
+    COMPACT_BREAKPOINT = 920
+
     def __init__(self):
         super().__init__()
         self.worker = None
@@ -121,6 +126,8 @@ class MainWindow(QMainWindow):
         self._error = None
         self._state = None
         self._state_detail = None
+        self._manual_focus = False
+        self._layout_screen = None
         self._people = 0
         self._leader_id = 0  # person closest to a confirmed fall (0 = none)
         self._evidence = 0   # that person's fallen-posture frames so far (0..CONSECUTIVE_FRAMES)
@@ -141,7 +148,7 @@ class MainWindow(QMainWindow):
         self._last_notice = None  # time, delivery state, detail, and kind of the latest receipt
         self.setWindowTitle("Vertebrate · Fall Monitor")
         self.resize(1360, 860)
-        self.setMinimumSize(1000, 640)
+        self.setMinimumSize(self.MIN_WIDTH, 600)
 
         root = QWidget()
         root.setObjectName("root")
@@ -152,7 +159,11 @@ class MainWindow(QMainWindow):
         body = QHBoxLayout()
         body.setSpacing(20)
         body.addLayout(self._build_main(), 1)
-        body.addWidget(self._build_sidebar())
+        self.sidebar = self._build_sidebar()
+        self.focus_rail = FocusRail()
+        self.focus_rail.hide()
+        body.addWidget(self.sidebar)
+        body.addWidget(self.focus_rail)
         outer.addLayout(body, 1)
         footer = make_label(f"{LOCAL_DEMO_FOOTER}  ·  Caregiver alerts are optional.",
                             12, obj="caption")
@@ -164,8 +175,14 @@ class MainWindow(QMainWindow):
         self.stop_button.clicked.connect(self.stop_camera)
         self.log_button.clicked.connect(self.open_log)
         self.silence_button.clicked.connect(self.silence_alarm)
+        self.retry_button.clicked.connect(self.start_camera)
         self.inline_silence_button.clicked.connect(self.silence_alarm)
+        self.focus_rail.expand_button.clicked.connect(self.toggle_focus_mode)
+        self.focus_rail.camera_button.clicked.connect(self._toggle_monitoring)
+        self.focus_rail.silence_button.clicked.connect(self._silence_if_ringing)
+        self.focus_rail.log_button.clicked.connect(self.open_log)
         self.alarm_delay.valueChanged.connect(self.alarm_delay_changed)
+        self._setup_shortcuts()
         self.stop_timer = QTimer(self)
         self.stop_timer.setSingleShot(True)
         self.stop_timer.setInterval(5000)
@@ -214,6 +231,13 @@ class MainWindow(QMainWindow):
         self.diagnostics = DiagnosticsPopover(self.motion, self)
         self.diagnostics_button.clicked.connect(self._open_diagnostics)
         row.addWidget(self.diagnostics_button)
+        self.focus_button = QPushButton("◧")
+        self.focus_button.setObjectName("focusToggle")
+        self.focus_button.setCheckable(True)
+        self.focus_button.setAccessibleName("Focus mode")
+        self.focus_button.setToolTip("Focus mode (F)")
+        self.focus_button.clicked.connect(self.toggle_focus_mode)
+        row.addWidget(self.focus_button)
         return header
 
     @Slot()
@@ -245,10 +269,16 @@ class MainWindow(QMainWindow):
         banner_copy.setGraphicsEffect(self.banner_opacity)
         self.silence_button = QPushButton("Silence alarm")
         self.silence_button.setObjectName("silence")
+        self.silence_button.setAccessibleName("Silence alarm")
         self.silence_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.silence_button.setVisible(False)
+        self.retry_button = QPushButton("Retry")
+        self.retry_button.setObjectName("primary")
+        self.retry_button.setAccessibleName("Retry")
+        self.retry_button.hide()
         banner.addWidget(banner_copy, 1)
         banner.addWidget(self.silence_button)
+        banner.addWidget(self.retry_button)
         column.addWidget(self.banner)
 
         card = QFrame()
@@ -262,6 +292,8 @@ class MainWindow(QMainWindow):
         top.addWidget(make_label("Camera 0  ·  YOLO11n pose  ·  on-device CPU", 12, obj="muted"))
         inner.addLayout(top)
         self.video = VideoView()
+        self.video.setMinimumSize(448, 260)
+        self.video.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         inner.addWidget(self.video, 1)
         column.addWidget(card, 1)
 
@@ -276,6 +308,7 @@ class MainWindow(QMainWindow):
         self.log_button.setObjectName("ghost")
         self.log_button.setToolTip(f"Falls recorded on {self.fall_log.device}")
         for button in (self.start_button, self.stop_button, self.log_button):
+            button.setAccessibleName(button.text())
             button.setCursor(Qt.CursorShape.PointingHandCursor)
         controls.addWidget(self.start_button)
         controls.addWidget(self.stop_button)
@@ -319,6 +352,7 @@ class MainWindow(QMainWindow):
         column.addWidget(self.status_card)
 
         self.case_panel = CasePanel(self.motion)
+        self.case_panel.setAccessibleName("Cases")
         self.case_panel.open_log_requested.connect(self.open_log)
         column.addWidget(self.case_panel)
 
@@ -374,6 +408,7 @@ class MainWindow(QMainWindow):
         layout.addWidget(self.alarm_hint)
         self.inline_silence_button = QPushButton("Silence alarm")
         self.inline_silence_button.setObjectName("silence")
+        self.inline_silence_button.setAccessibleName("Silence alarm")
         self.inline_silence_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.inline_silence_button.hide()
         layout.addWidget(self.inline_silence_button)
@@ -414,6 +449,94 @@ class MainWindow(QMainWindow):
         layout.addWidget(self.location_coords)
         layout.addWidget(self.location_detail)
         return self.stats_card
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        handle = self.windowHandle()
+        if self._layout_screen is None and handle is not None:
+            handle.screenChanged.connect(self._watch_layout_screen)
+            self._watch_layout_screen(handle.screen())
+
+    @Slot(QScreen)
+    def _watch_layout_screen(self, screen: QScreen | None) -> None:
+        if self._layout_screen is not None:
+            self._layout_screen.availableGeometryChanged.disconnect(self._fit_to_screen)
+        self._layout_screen = screen
+        if screen is not None:
+            screen.availableGeometryChanged.connect(self._fit_to_screen)
+            self._fit_to_screen()
+
+    @Slot()
+    def _fit_to_screen(self) -> None:
+        width = self._layout_screen.availableGeometry().width()
+        self.setMinimumWidth(min(self.MIN_WIDTH, width))
+        # A display narrower than the normal minimum must be able to reach the rail.
+        if width < self.MIN_WIDTH and self.width() > width:
+            self.resize(width, self.height())
+        self._sync_focus_mode()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if self.centralWidget() is not None:
+            self._sync_focus_mode()
+
+    @Slot()
+    def toggle_focus_mode(self) -> None:
+        if self.width() >= self.COMPACT_BREAKPOINT:
+            self._manual_focus = not self._manual_focus
+        self._sync_focus_mode()
+
+    def _sync_focus_mode(self) -> None:
+        forced = self.width() < self.COMPACT_BREAKPOINT
+        compact = forced or self._manual_focus
+        focus = QApplication.focusWidget()
+        leaving = self.sidebar if compact else self.focus_rail
+        move_focus = focus is not None and (focus is leaving or leaving.isAncestorOf(focus))
+        self.sidebar.setVisible(not compact)
+        self.focus_rail.setVisible(compact)
+        self.focus_button.setChecked(compact)
+        self.focus_button.setEnabled(not forced)
+        self.focus_button.setToolTip("Widen the window to expand the sidebar" if forced else "Focus mode (F)")
+        self.focus_rail.set_forced_compact(forced)
+        if move_focus:
+            target = self.focus_rail.log_button if forced else self.focus_button
+            target.setFocus(Qt.FocusReason.OtherFocusReason)
+
+    def _setup_shortcuts(self) -> None:
+        self._add_shortcut("Ctrl+Return", self._toggle_monitoring)
+        self._add_shortcut("Ctrl+L", self.open_log)
+        self._silence_shortcut = self._add_shortcut("Ctrl+M", self._silence_if_ringing)
+        self._focus_shortcut = self._add_shortcut("F", self.toggle_focus_mode)
+        QApplication.instance().focusChanged.connect(self._update_focus_shortcut)
+
+    def _add_shortcut(self, keys: str, action) -> QShortcut:
+        shortcut = QShortcut(QKeySequence(keys), self)
+        if IS_MACOS and keys.startswith("Ctrl+"):
+            # Qt's Ctrl denotes Command on macOS. Also accept the physical Control key.
+            shortcut.setKeys([QKeySequence(keys), QKeySequence(keys.replace("Ctrl+", "Meta+"))])
+        shortcut.setAutoRepeat(False)
+        shortcut.activated.connect(action)
+        return shortcut
+
+    @Slot(QWidget, QWidget)
+    def _update_focus_shortcut(self, _previous: QWidget | None, focus: QWidget | None) -> None:
+        while focus is not None:
+            if isinstance(focus, (QLineEdit, QAbstractSpinBox, QComboBox, QTextEdit, QPlainTextEdit)):
+                self._focus_shortcut.setEnabled(False)
+                return
+            focus = focus.parentWidget()
+        self._focus_shortcut.setEnabled(True)
+
+    @Slot()
+    def _toggle_monitoring(self) -> None:
+        if not self._stopping:
+            button = self.start_button if self.worker is None else self.stop_button
+            button.click()
+
+    @Slot()
+    def _silence_if_ringing(self) -> None:
+        if self.alarm.ringing:
+            self.silence_alarm()
 
     # -- state & visuals -----------------------------------------------------
     def set_state(self, state: str, detail: str | None = None) -> None:
@@ -528,6 +651,9 @@ class MainWindow(QMainWindow):
         self._refresh_reticle(priority)
         self._refresh_banner(priority)
         self._refresh_alarm_display()
+        has_worker = self.worker is not None
+        control = self.stop_button if has_worker else self.start_button
+        self.focus_rail.set_camera(has_worker=has_worker, enabled=control.isEnabled() and not self._stopping)
         self.refresh_stats()
 
     def _refresh_reticle(self, priority: str | None) -> None:
@@ -577,6 +703,8 @@ class MainWindow(QMainWindow):
         self.banner_detail.setToolTip(detail if state == "error" else "")
         self.banner_detail.setVisible(bool(detail))
         self.silence_button.setVisible(state == "alarm" and self.alarm.ringing)
+        self.retry_button.setVisible(state == "error")
+        self.retry_button.setEnabled(self.worker is None and self.start_button.isEnabled())
         if self.banner.set_appearance(state, priority):
             self.banner_opacity.setOpacity(.75)
             self.motion.animate_value(self.banner, .75, 1.0, BASE,
@@ -618,16 +746,25 @@ class MainWindow(QMainWindow):
         current = self.fall_log.current
         ringing = self.alarm.ringing
         countdown = delay > 0 and not ringing and current is not None and current["alarm_rang"] is None
-        self.alarm_ring.set_reading(delay, self._alarm_remaining() if countdown else None, ringing=ringing)
+        remaining = self._alarm_remaining() if countdown else None
+        self.alarm_ring.set_reading(delay, remaining, ringing=ringing)
+        self.focus_rail.set_alarm(delay, remaining, ringing=ringing)
         self.inline_silence_button.setVisible(ringing)
+        self._silence_shortcut.setEnabled(ringing)
 
     def _refresh_cases(self) -> None:
         current = self.fall_log.current
+        priority = self.fall_log.priority_now() if current is not None else None
         self.case_panel.update_cases(
             state=self._state, reports=self._aftermath, current=current,
-            priority=self.fall_log.priority_now() if current is not None else None,
+            priority=priority,
             last_finished=self.fall_log.last_finished, streak=self._evidence, leader_id=self._leader_id,
         )
+        active = (sum(self._aftermath.get(pid, {}).get("status") != "recovered"
+                      for pid in current["people"]) if current is not None else 0)
+        if self._state not in ("fall", "alarm"):
+            priority = None
+        self.focus_rail.set_badge(self._state, priority, active if priority else 0)
 
     def refresh_location(self) -> None:
         fix = self.location.current_fix()
@@ -837,6 +974,8 @@ class MainWindow(QMainWindow):
         self.alarm.stop()
         self.silence_button.setVisible(False)
         self.inline_silence_button.hide()
+        self.focus_rail.silence_button.hide()
+        self._silence_shortcut.setEnabled(False)
 
     @Slot(int)
     def alarm_delay_changed(self, value, save=True):

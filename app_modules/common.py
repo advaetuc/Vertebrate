@@ -515,6 +515,7 @@ QLabel#caseBadge {{ background: {BG}; border: 1px solid {BORDER_SUBTLE};
                    border-radius: 5px; padding: 3px 6px; }}
 QLabel#receipt {{ background: {SURFACE_RAISED}; border: 1px solid {BORDER_SUBTLE};
                  border-radius: 8px; padding: 4px 8px; }}
+QLabel#railBadge {{ background: {SURFACE_2}; border: 1px solid {BORDER_SUBTLE}; border-radius: 8px; }}
 QLabel#dialogTitle {{ font-size: 22px; font-weight: 600; }}
 QLabel#subtitle {{ color: {MUTED}; }}
 QFrame#header {{ border: none; border-bottom: 1px solid {BORDER_SUBTLE}; }}
@@ -522,6 +523,7 @@ QFrame#card {{ background: {SURFACE}; border: 1px solid {BORDER_SUBTLE}; border-
 QFrame#tile {{ background: {SURFACE_2}; border: 1px solid {BORDER_SUBTLE}; border-radius: 12px; }}
 QFrame#caseRow {{ background: {SURFACE_2}; border: 1px solid {BORDER_SUBTLE}; border-radius: 8px; }}
 QFrame#diagnostics {{ background: {SURFACE}; border: 1px solid {BORDER_STRONG}; border-radius: 12px; }}
+QFrame#focusRail {{ background: {SURFACE}; border: 1px solid {BORDER_SUBTLE}; border-radius: 12px; }}
 QFrame#logError {{ background: {SURFACE}; border: 1px solid {BORDER_STRONG};
                   border-left: 3px solid {DANGER}; border-radius: 8px; }}
 
@@ -543,11 +545,15 @@ QPushButton#caseLink:pressed {{ background: {SURFACE_2}; }}
 QPushButton#logFilter {{ border-radius: 16px; padding: 0 12px; }}
 QPushButton#logFilter:checked {{ background: {SURFACE_2}; }}
 QPushButton#logFilter:checked:!focus {{ border-color: {ACCENT}; }}
-QPushButton#step {{ padding: 0px; min-width: 34px; max-width: 34px; min-height: 34px; max-height: 34px;
-                   font-size: 18px; }}
+QPushButton#step, QPushButton#focusToggle {{
+    padding: 0px; min-width: 34px; max-width: 34px; min-height: 34px; max-height: 34px; font-size: 18px; }}
+QPushButton#focusToggle:checked {{ color: {ACCENT}; background: {SURFACE_2}; }}
+QPushButton#focusToggle:checked:!focus {{ border-color: {ACCENT}; }}
+QPushButton#railButton {{ padding: 0; font-size: 17px; }}
 QPushButton#silence {{ color: {DANGER_DEEP}; background: #FFFFFF; font-weight: 800; }}
 QPushButton#silence:hover {{ background: #FFE4E6; }}
 QPushButton#silence:pressed {{ background: #FECDD3; }}
+QFrame#focusRail QPushButton#silence {{ padding: 0; }}
 
 QSpinBox, QLineEdit, QComboBox {{ background: {SURFACE_2}; padding: 0 10px;
                                 selection-background-color: #2B6F8F; }}

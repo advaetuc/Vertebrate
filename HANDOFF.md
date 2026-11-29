@@ -2,11 +2,11 @@
 
 **As of:** 29 Nov 2026 · **Branch:** `main`
 
-All planned features are built and committed. The fall analysis reaches the
-window only since the 25 Nov hand-off fix, and it has been checked on synthetic
-stick-figure falls only — the next person's first job is to verify it on real
-hardware. Architecture and rules: [`CONTEXT.md`](CONTEXT.md). Setup and features
-for users: [`README.md`](README.md).
+All six Case Desk phases are implemented. The completed UI passed the
+offscreen Qt regression suite on macOS. Live-camera verification of that UI
+is pending. The fall analysis has been checked on synthetic stick-figure
+falls. See [`CONTEXT.md`](CONTEXT.md) for architecture and agent rules and
+[`README.md`](README.md) for setup and features.
 
 ## Status
 
@@ -16,11 +16,12 @@ for users: [`README.md`](README.md).
 | Location watermark, fall log, emergency alarm, Discord alerts (fixed channel) | Working |
 | Fall analysis: movement after a fall, people around, sudden vs gradual, patterns, priority | Built; reaches the window since 25 Nov; needs a camera retest |
 | Clear log | Built 25 Nov; needs a look on a real screen |
+| Case Desk Phase 6 | 56 px Focus rail, responsive layout, shortcuts, accessible controls and camera Retry verified offscreen |
 | Case Desk Phase 5 | Fall log filters, event details, live updates, Retry and Clear log verified offscreen |
 | Case Desk Phase 4 | Alarm ring, collapsible cards, delivery receipts and diagnostics verified offscreen |
 | Case Desk Phase 3 | Spine, priority ladder, per-person case rows and Fall log link verified offscreen |
 | Case Desk Phase 2 | State-reactive reticle, high-contrast watermark and fixed-height banner verified offscreen |
-| Automated tests (`tests/`, 41 tests) | All 41 passed on macOS with real PySide6 |
+| Automated checks | All 48 tests and bytecode compilation passed on macOS |
 
 ## Do these first
 
@@ -35,6 +36,7 @@ for users: [`README.md`](README.md).
 
 | When | Change |
 |---|---|
+| 29 Nov | Completed Case Desk with Focus mode, keyboard shortcuts, accessible control names and camera Retry. |
 | 29 Nov | Added Fall log priority filters, a live row above history, event details and inline read-error recovery. |
 | 29 Nov | Added the local alarm ring, collapsible secondary cards, caregiver receipts and diagnostics with a saved Motion toggle. |
 | 29 Nov | Added the Cases sidebar with the spine and priority ladder, per-person disclosures, and the last-event link. |
