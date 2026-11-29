@@ -25,8 +25,9 @@ A local webcam fall monitor: it confirms a fall per person, describes how it hap
 The window is a dark control-room interface: green/red skeleton overlays with
 per-person labels on a live view, a status sidebar (urgency meter, people in
 view, frame rate, falls today, location, alarm setting, caregiver alerts), a
-live location/time watermark, and a banner coloured by how urgent the fall is,
-escalating to a pulsing **Emergency alarm**. It looks the same on Windows and
+live location/time watermark on a dark plate, a reticle that reacts to the
+monitoring state, and a fixed-height banner that shows fall priority and a
+steady **Local alarm** while the siren rings. It looks the same on Windows and
 macOS. Inference runs
 locally on the CPU. The application does not upload or record webcam footage;
 the only optional network use is a text alert to caregivers on Discord.
@@ -41,7 +42,7 @@ the only optional network use is a text alert to caregivers on Discord.
 - `app_modules/fallanalysis.py` — fall analysis: each person's last 8 s of keypoints (`PoseHistory`, measured in torso lengths so near and far people compare) and the detector's real frame rate (`FrameRateMeter`), movement after a fall, people around, sudden vs gradual and the priority of each fall.
 - `app_modules/falllogdialog.py` and the UI component modules (`videoview.py`, `urgencymeter.py`, `stattile.py`, `logomark.py`) — focused behavior and widgets.
 - `app_modules/common.py` — shared Qt imports, posture rules, video labels, and the Case Desk palette, focus styles, priority glyphs, and estimate labels.
-- `app_modules/motion.py` — transition durations and saved reduced-motion preference for future Case Desk controls.
+- `app_modules/motion.py` — banner and reticle transition durations and the saved reduced-motion preference.
 - `tests/` — automated tests (no camera needed); see *Testing the fall analysis*.
 
 ```mermaid

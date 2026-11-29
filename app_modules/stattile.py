@@ -14,5 +14,5 @@ class StatTile(QFrame):
 
     def set(self, text: str, color: str | None = None) -> None:
         self.value.setText(text)
-        self.value.setStyleSheet(f"color: {color};" if color else "")
+        set_label_color(self.value, color or TEXT)
 

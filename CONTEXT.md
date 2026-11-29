@@ -329,18 +329,17 @@ actions; priority colours amber (check), orange (urgent), red (critical) and
 green (recovered / all clear). Numbers use the fixed-width system font.
 
 The Case Desk stylesheet uses flat surfaces and a light-blue keyboard focus
-ring. Future Case Desk controls can use the GUI-only priority and pattern
-metadata in `common.py` and the one-shot `MotionController` in `motion.py`.
-The controller stores `ui/reduced_motion` in the per-user Vertebrate settings.
+ring. The banner and reticle use GUI-only priority glyphs from `common.py`
+and one-shot transitions from `MotionController`. The controller stores
+`ui/reduced_motion` in the per-user Vertebrate settings.
 
 - **Header:** logo mark, product name, device chip, live clock, state pill.
-- **Main column:** the banner, the live view (`VideoView`: state-coloured
-  border, LIVE tag, placeholder when off) and Start monitoring / Stop / Fall log
-  buttons. The banner during a fall takes the priority colour and reads e.g.
-  "Urgent · Possible slip — person #2" with the time down, movement, who is
-  around and the alarm countdown; lying still turns it to "Critical · No
-  movement — person #2 lying still". When the siren rings it becomes a pulsing
-  red "EMERGENCY ALARM" with a **Silence alarm** button.
+- **Main column:** a fixed-height status banner, the live view and Start
+  monitoring / Stop / Fall log buttons. `VideoView` draws corner brackets
+  during monitoring, lengthens them with the detected streak, and draws a
+  full priority or alarm frame with a badge during an alert. The banner
+  shows the priority, time down and alarm countdown during a fall. A steady
+  red **Local alarm** banner and **Silence alarm** button accompany the siren.
 - **Sidebar (scrolls on small windows):** Status card; **Urgency** card
   (`UrgencyMeter`: Check / Urgent / Critical segments in the priority colour,
   green when recovered, with who and why from `refresh_urgency()`; before
@@ -349,8 +348,9 @@ The controller stores `ui/reduced_motion` in the per-user Vertebrate settings.
   Emergency alarm setting; Caregiver alerts card.
 
 `MainWindow.set_state()` drives the window from one state: idle, starting,
-monitoring, fall, alarm, stopping, error. Stylesheets change only when the state
-(or the alarm pulse) changes; per-frame updates touch text only.
+monitoring, fall, alarm, stopping, error. The one-second clock refreshes
+elapsed and countdown text. The banner fades once when its state or priority
+changes, and the reticle animates only when its bracket target changes.
 
 ### Emergency alarm
 
@@ -434,8 +434,9 @@ receiver** (`"nmea"`, only when `find_gps_port()` finds a likely GPS serial
 port; `VERTEBRATE_GPS_PORT` overrides or `off` disables; `VERTEBRATE_GPS_BAUD`
 defaults to 9600) and the **system location** (`"winrt"` / `"corelocation"`).
 A receiver fix newer than 10 s wins. `paint_watermark()` draws coordinates,
-accuracy, local date/time and the source on each displayed frame. Fixes are
-held in memory only.
+accuracy, local date/time and the source on a dark plate on each displayed
+frame. Amber text and a clock glyph identify stale fixes. Fixes are held in
+memory only.
 
 ### Platform support
 
@@ -604,9 +605,10 @@ Automated tests use `unittest` and need no camera:
 | `tests/test_fall_analysis.py` | 5 | Bystanders near someone already lying or lying toward the camera, sudden-fall timing, and gradual falls with missing wrists or sparse hips |
 | `tests/test_fall_log.py` | 3 | Clear log keeps a byte-identical backup; a fall in progress survives; nothing to clear |
 | `tests/test_ui_foundation.py` | 6 | GUI metadata coverage, motion settings, instant updates and keyed interruption |
-| **Total** | **16** | |
+| `tests/test_ui_phase2.py` | 7 | Offscreen banner, frame updates, reticle transitions and watermark |
+| **Total** | **23** | |
 
-All 16 tests passed on macOS on 29 Nov 2026 using
+All 23 tests passed on macOS on 29 Nov 2026 using
 `.venv/bin/python -m unittest discover -s tests -v`, including the frame signal
 tests with real PySide6.
 Add focused tests for every change to posture rules, tracking, analysis or the

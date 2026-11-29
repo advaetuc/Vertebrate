@@ -297,8 +297,10 @@ def find_gps_port() -> str | None:
     return None
 
 def paint_watermark(image: QImage, lines: list[str]) -> None:
-    """Draw a translucent location/time box in the bottom-left of the frame.
+    """Draw a high-contrast location and time plate in the bottom-left.
     GUI thread only. Sized from the frame width so it scales with the video."""
+    if image.isNull() or not lines:
+        return
     painter = QPainter(image)
     try:
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
@@ -310,15 +312,28 @@ def paint_watermark(image: QImage, lines: list[str]) -> None:
         metrics = painter.fontMetrics()
         pad = max(6, size // 2)
         line_height = metrics.height()
-        width = max(metrics.horizontalAdvance(line) for line in lines) + 2 * pad
+        rows = []
+        for line in lines:
+            stale = re.search(r"(\(fix \d+ min old\)|\b\d+ min old)\s*$", line)
+            if stale:
+                text = line[:stale.start()].rstrip()
+                rows.append((f"{text}  " if text else "", f"◷ {stale.group(1)}"))
+            else:
+                rows.append((line, ""))
+        width = max(metrics.horizontalAdvance(text) + metrics.horizontalAdvance(age)
+                    for text, age in rows) + 2 * pad
         height = line_height * len(lines) + 2 * pad
         x, y = 2 * pad, image.height() - height - 2 * pad
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor(0, 0, 0, 130))
+        painter.setPen(QPen(QColor(255, 255, 255, 28), 1))
+        painter.setBrush(QColor(11, 15, 20, 224))
         painter.drawRoundedRect(QRectF(x, y, width, height), pad, pad)
-        painter.setPen(QColor(255, 255, 255, 220))
-        for i, line in enumerate(lines):
-            painter.drawText(x + pad, y + pad + metrics.ascent() + i * line_height, line)
+        for i, (text, age) in enumerate(rows):
+            baseline = y + pad + metrics.ascent() + i * line_height
+            painter.setPen(QColor(TEXT))
+            painter.drawText(x + pad, baseline, text)
+            if age:
+                painter.setPen(QColor(AMBER))
+                painter.drawText(x + pad + metrics.horizontalAdvance(text), baseline, age)
     finally:
         painter.end()
 
@@ -422,6 +437,7 @@ GUI_PATTERN_LABEL = {
 
 HONESTY_SUBTEXT = "Detected posture only — not a confirmed injury. Nobody is called."
 LOCAL_DEMO_FOOTER = "Local demo — no external emergency dispatch."
+CAMERA_OFF_TEXT = "Camera off. Nothing is recorded or uploaded."
 
 STATE_STYLE = {
     "idle": ("STANDBY", FAINT),
@@ -455,10 +471,42 @@ def make_label(text: str = "", size: int = 14, weight=QFont.Weight.Normal, *, mo
 def caption(text: str) -> QLabel:
     return make_label(text.upper(), 11, QFont.Weight.Bold, obj="caption", spacing=1.4)
 
+def set_label_color(label: QLabel, color: str) -> None:
+    palette = label.palette()
+    role = QPalette.ColorRole.WindowText
+    tone = QColor(color)
+    if palette.color(role) != tone:
+        palette.setColor(role, tone)
+        label.setPalette(palette)
+
+def paint_speaker(painter: QPainter, rect: QRectF, color: QColor) -> None:
+    """Draw the local alarm speaker inside a square in logical pixels."""
+    painter.save()
+    painter.translate(rect.topLeft())
+    painter.scale(rect.width() / 20, rect.height() / 20)
+    body = QPainterPath()
+    body.moveTo(2, 7)
+    body.lineTo(6, 7)
+    body.lineTo(11, 3)
+    body.lineTo(11, 17)
+    body.lineTo(6, 13)
+    body.lineTo(2, 13)
+    body.closeSubpath()
+    painter.fillPath(body, color)
+    waves = QPainterPath()
+    waves.moveTo(14, 7)
+    waves.quadTo(17, 10, 14, 13)
+    waves.moveTo(16, 4)
+    waves.quadTo(22, 10, 16, 16)
+    painter.setBrush(Qt.BrushStyle.NoBrush)
+    painter.setPen(QPen(color, 1.5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+    painter.drawPath(waves)
+    painter.restore()
+
 STYLESHEET = f"""
 QMainWindow, QDialog {{ background: {BG}; }}
 QWidget#root, QWidget#sideInner {{ background: transparent; }}
-QLabel {{ color: {TEXT}; background: transparent; }}
+QLabel {{ background: transparent; }}
 QLabel#muted {{ color: {MUTED}; }}
 QLabel#caption {{ color: {TEXT_SUBTLE}; }}
 QLabel#chip {{ color: {MUTED}; background: {SURFACE_RAISED}; border: 1px solid {BORDER_SUBTLE};

@@ -6,6 +6,7 @@ import unittest
 from unittest.mock import patch
 
 from PySide6.QtCore import QAbstractAnimation, QCoreApplication, QEvent, QObject, QSettings
+from PySide6.QtWidgets import QApplication
 
 from app_modules.common import GUI_PATTERN_LABEL, PRIORITY_META
 from app_modules.fallanalysis import PATTERN_TEXT, PRIORITY_STYLE
@@ -14,7 +15,7 @@ from app_modules.motion import BASE, FAST, INSTANT, MotionController
 
 class MotionControllerTest(unittest.TestCase):
     def setUp(self):
-        self.app = QCoreApplication.instance() or QCoreApplication([])
+        self.app = QApplication.instance() or QApplication(["vertebrate-tests", "-platform", "offscreen"])
         temp = self.enterContext(TemporaryDirectory())
         self.settings_path = str(Path(temp) / "vertebrate.ini")
         self.enterContext(patch("app_modules.motion.QSettings", side_effect=self.isolated_settings))

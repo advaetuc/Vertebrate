@@ -1,4 +1,6 @@
 """MainWindow class."""
+from PySide6.QtWidgets import QGraphicsOpacityEffect
+
 from .common import *  # shared Qt imports, constants, and helpers
 from .alarmsound import AlarmSound
 from .camerathread import CameraThread
@@ -11,9 +13,72 @@ from .falllog import FallLog
 from .falllogdialog import FallLogDialog
 from .locationfeed import LocationFeed
 from .logomark import LogoMark
+from .motion import BASE, MotionController
 from .stattile import StatTile
 from .urgencymeter import UrgencyMeter
 from .videoview import VideoView
+
+
+class _StatusBanner(QFrame):
+    """Paint the fixed banner surface and badge independently of its copy."""
+
+    def __init__(self):
+        super().__init__()
+        self.appearance = ("idle", None)
+        self.setFixedHeight(76)
+
+    def set_appearance(self, state: str, priority: str | None) -> bool:
+        appearance = state, priority
+        if appearance == self.appearance:
+            return False
+        self.appearance = appearance
+        inset = 62 if state in ("fall", "alarm", "error") else 18
+        self.layout().setContentsMargins(inset, 6, 12, 6)
+        self.update()
+        return True
+
+    def paintEvent(self, event):
+        state, priority = self.appearance
+        glyph, tone = "", BORDER_SUBTLE
+        if state == "fall":
+            glyph, _, _, tone = PRIORITY_META[priority]
+        elif state == "alarm":
+            tone = DANGER
+        elif state == "error":
+            glyph, tone = "!", DANGER
+
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        rect = QRectF(self.rect()).adjusted(.5, .5, -.5, -.5)
+        surface = QPainterPath()
+        surface.addRoundedRect(rect, 12, 12)
+        painter.fillPath(surface, QColor(DANGER_DEEP if state == "alarm" else SURFACE))
+        if state == "fall":
+            tint = QColor(tone)
+            tint.setAlpha(32)
+            painter.fillPath(surface, tint)
+        painter.setPen(QPen(QColor(tone), 1))
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawPath(surface)
+
+        if glyph or state == "alarm":
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(tone))
+            painter.drawRoundedRect(QRectF(1, 12, 4, rect.height() - 24), 2, 2)
+            badge = QRectF(16, rect.center().y() - 17, 34, 34)
+            painter.setBrush(QColor(BG if state == "alarm" else tone))
+            painter.drawRoundedRect(badge, 9, 9)
+            if state == "alarm":
+                paint_speaker(painter, badge.adjusted(7, 7, -7, -7), QColor("#FFFFFF"))
+            else:
+                font = QFont(QApplication.font())
+                font.setPixelSize(20)
+                font.setWeight(QFont.Weight.Bold)
+                painter.setFont(font)
+                painter.setPen(QColor(BG))
+                painter.drawText(badge, Qt.AlignmentFlag.AlignCenter, glyph)
+        painter.end()
+
 
 class MainWindow(QMainWindow):
     def __init__(self):
@@ -24,7 +89,6 @@ class MainWindow(QMainWindow):
         self._error = None
         self._state = None
         self._state_detail = None
-        self._flash = False
         self._people = 0
         self._leader_id = 0  # person closest to a confirmed fall (0 = none)
         self._evidence = 0   # that person's fallen-posture frames so far (0..CONSECUTIVE_FRAMES)
@@ -39,6 +103,7 @@ class MainWindow(QMainWindow):
         self.log_dialog = None
         self.alarm = AlarmSound(self)
         self.settings = QSettings("Vertebrate", "Vertebrate")  # per-user, per-device preferences
+        self.motion = MotionController(self)
         self.notifier = DiscordNotifier(self.settings, self)  # caregiver alerts (off until set up)
         self.notifier.result.connect(self.notification_result)
         self._last_notice = None  # (time text, delivered or None while sending, detail) of the latest alert
@@ -57,7 +122,7 @@ class MainWindow(QMainWindow):
         body.addLayout(self._build_main(), 1)
         body.addWidget(self._build_sidebar())
         outer.addLayout(body, 1)
-        footer = make_label("Video stays on this device  ·  Caregiver alerts are optional  ·  Not connected to emergency services",
+        footer = make_label(f"{LOCAL_DEMO_FOOTER}  ·  Caregiver alerts are optional.",
                             12, obj="caption")
         outer.addWidget(footer)
         self.setCentralWidget(root)
@@ -68,9 +133,6 @@ class MainWindow(QMainWindow):
         self.log_button.clicked.connect(self.open_log)
         self.silence_button.clicked.connect(self.silence_alarm)
         self.alarm_delay.valueChanged.connect(self.alarm_delay_changed)
-        self.flash_timer = QTimer(self)  # pulses fall/alarm visuals
-        self.flash_timer.setInterval(450)
-        self.flash_timer.timeout.connect(self.flash_alert)
         self.stop_timer = QTimer(self)
         self.stop_timer.setSingleShot(True)
         self.stop_timer.setInterval(5000)
@@ -118,27 +180,30 @@ class MainWindow(QMainWindow):
         column = QVBoxLayout()
         column.setSpacing(14)
 
-        self.banner = QFrame()
-        self.banner.setObjectName("banner")
-        self.banner.setVisible(False)
+        self.banner = _StatusBanner()
         banner = QHBoxLayout(self.banner)
-        banner.setContentsMargins(16, 12, 12, 12)
-        banner.setSpacing(14)
-        self.banner_icon = make_label("!", 20, QFont.Weight.Black)
-        self.banner_icon.setFixedSize(36, 36)
-        self.banner_icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        texts = QVBoxLayout()
-        texts.setSpacing(2)
+        banner.setContentsMargins(18, 6, 12, 6)
+        banner.setSpacing(12)
+        banner_copy = QWidget()
+        banner_copy.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        texts = QVBoxLayout(banner_copy)
+        texts.setContentsMargins(0, 0, 0, 0)
+        texts.setAlignment(Qt.AlignmentFlag.AlignVCenter)
+        texts.setSpacing(1)
         self.banner_title = make_label("", 17, QFont.Weight.Bold)
-        self.banner_detail = make_label("", 13, wrap=True)
+        self.banner_detail = make_label("", 12, wrap=True)
+        for label in (self.banner_title, self.banner_detail):
+            label.setTextFormat(Qt.TextFormat.PlainText)
         texts.addWidget(self.banner_title)
         texts.addWidget(self.banner_detail)
+        self.banner_opacity = QGraphicsOpacityEffect(banner_copy)
+        self.banner_opacity.setOpacity(1.0)
+        banner_copy.setGraphicsEffect(self.banner_opacity)
         self.silence_button = QPushButton("Silence alarm")
         self.silence_button.setObjectName("silence")
         self.silence_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.silence_button.setVisible(False)
-        banner.addWidget(self.banner_icon)
-        banner.addLayout(texts, 1)
+        banner.addWidget(banner_copy, 1)
         banner.addWidget(self.silence_button)
         column.addWidget(self.banner)
 
@@ -298,14 +363,10 @@ class MainWindow(QMainWindow):
 
     # -- state & visuals -----------------------------------------------------
     def set_state(self, state: str, detail: str | None = None) -> None:
+        changed = state != self._state
         self._state, self._state_detail = state, detail
-        if state in ("fall", "alarm"):
-            if not self.flash_timer.isActive():
-                self._flash = True
-                self.flash_timer.start()
-        else:
-            self.flash_timer.stop()
-            self._flash = False
+        if changed:
+            self._style_state_cards()
         self.apply_state()
 
     def _who(self) -> str:
@@ -313,19 +374,19 @@ class MainWindow(QMainWindow):
         return people_text(current["people"]) if current is not None else "Person"
 
     def _fall_detail(self) -> str:
-        current = self.fall_log.current
-        fallen_for = format_duration(self.fall_log.ongoing_seconds())
-        delay = self.alarm_delay.value()
-        if current is None:
+        if self.fall_log.current is None:
             return "Fall posture detected."
-        who = self._who()
+        fallen_for = format_duration(self.fall_log.ongoing_seconds())
         movement = self._movement_text()
         movement = f" {movement}" if movement else ""
-        if delay == 0:
-            return f"{who} down for {fallen_for}.{movement} The alarm is off."
-        if current["alarm_rang"] is None:
-            return f"{who} down for {fallen_for}.{movement} Alarm in {self._alarm_remaining()} s."
-        return f"{who} down for {fallen_for}.{movement} Alarm silenced."
+        return f"{self._who()} down for {fallen_for}.{movement} {self._alarm_timing_text()}"
+
+    def _alarm_timing_text(self) -> str:
+        if self.alarm_delay.value() == 0:
+            return "The alarm is off."
+        if self.fall_log.current["alarm_rang"] is None:
+            return f"Alarm in {self._alarm_remaining()} s."
+        return "Alarm silenced."
 
     def _movement_text(self) -> str:
         """'#2 not moving for 18 s.' / '#2 moving.' for the people in the ongoing fall."""
@@ -375,75 +436,94 @@ class MainWindow(QMainWindow):
     def _alarm_remaining(self) -> int:
         return max(0, int(self.alarm_delay.value() - self.fall_log.ongoing_seconds() + 0.999))
 
-    def apply_state(self) -> None:
+    def _style_state_cards(self) -> None:
         state = self._state
         pill_text, color = STATE_STYLE[state]
-        if state == "alarm":
-            color = DANGER if self._flash else DANGER_DEEP
-        title, detail = {
-            "idle": ("Standby", "Camera is off. Press Start monitoring to begin."),
-            "starting": ("Starting…", "Loading the pose model and opening the camera."),
-            "monitoring": ("All clear", self._monitoring_detail()),
-            "fall": ("Fall detected", self._fall_detail()),
-            "alarm": ("Emergency alarm",
-                      f"{self._who()} down for {format_duration(self.fall_log.ongoing_seconds())}. "
-                      "Siren ringing on this device."),
-            "stopping": ("Stopping…", "Releasing the camera."),
-            "error": ("Something went wrong", "Check the message below and try again."),
-        }[state]
-        if self._state_detail:
-            detail = self._state_detail
-
         self.pill.setText(f"●  {pill_text}")
         self.pill.setStyleSheet(
             f"QLabel {{ color: {color}; background: {rgba(color, .12)}; border: 1px solid {rgba(color, .38)};"
             f" border-radius: 12px; padding: 5px 12px; }}")
-        self.status_title.setText(title)
-        self.status_title.setStyleSheet(f"color: {TEXT if state in ('idle', 'stopping') else color};")
-        self.status_detail.setText(detail)
+        set_label_color(self.status_title, TEXT if state in ("idle", "stopping") else color)
         self.status_card.setStyleSheet(
             f"QFrame#statusCard {{ border: 1px solid {rgba(color, .40)}; border-radius: 16px;"
             f" background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 {rgba(color, .18)},"
             f" stop:0.65 {SURFACE}, stop:1 {SURFACE}); }}")
 
-        live = state in ("monitoring", "fall", "alarm")
-        border = {"monitoring": (QColor(OK), 1.5), "fall": (QColor(WARN), 2.5 if self._flash else 1.5),
-                  "alarm": (QColor(color), 3.0), "error": (QColor(DANGER), 1.5)}.get(state, (QColor(BORDER), 1.0))
-        if state == "monitoring":
-            border[0].setAlpha(110)
-        self.video.set_border(border[0], border[1], live)
-
-        still = self.fall_log.still_people()
+    def apply_state(self) -> None:
+        state = self._state
         if state == "fall":
-            priority = self.fall_log.priority_now()
-            tone = PRIORITY_STYLE[priority][3]
-            word = PRIORITY_STYLE[priority][1].capitalize()
-            what = self._what()
-            if still:
-                self.banner_title.setText(f"{word} · No movement — {people_text(still).lower()} lying still")
-                self.banner_detail.setText(self._fall_detail() + " Check on them now.")
-            else:
-                self.banner_title.setText(f"{word} · {what} — {self._who().lower()}")
-                self.banner_detail.setText(self._fall_detail())
-            self.banner.setStyleSheet(
-                f"QFrame#banner {{ background: {rgba(tone, .16)}; border: 1px solid {rgba(tone, .62)};"
-                f" border-radius: 14px; }} QLabel {{ color: {TEXT}; }}")
-            self.banner_icon.setStyleSheet(
-                f"color: {'#FFFFFF' if priority == 'critical' else '#1A0E06'}; background: {tone};"
-                f" border-radius: 18px;")
+            title, detail = "Fall detected", self._fall_detail()
         elif state == "alarm":
-            self.banner_title.setText(f"EMERGENCY ALARM — {self._who().lower()} down for "
-                                      f"{format_duration(self.fall_log.ongoing_seconds())}")
-            movement = self._movement_text()
-            self.banner_detail.setText((f"{movement} " if movement else "")
-                                       + "A siren is ringing on this device. Check on the person, then silence it.")
-            self.banner.setStyleSheet(
-                f"QFrame#banner {{ background: {color}; border: 1px solid {rgba('#FFFFFF', .25)};"
-                f" border-radius: 14px; }} QLabel {{ color: #FFFFFF; }}")
-            self.banner_icon.setStyleSheet(f"color: {DANGER_DEEP}; background: #FFFFFF; border-radius: 18px;")
-        self.banner.setVisible(state in ("fall", "alarm"))
-        self.silence_button.setVisible(state == "alarm" and self.alarm.ringing)
+            title = "Local alarm"
+            detail = (f"{self._who()} down for {format_duration(self.fall_log.ongoing_seconds())}. "
+                      "Siren ringing on this device.")
+        else:
+            title, detail = {
+                "idle": ("Standby", "Camera is off. Press Start monitoring to begin."),
+                "starting": ("Starting…", "Loading the pose model and opening the camera."),
+                "monitoring": ("All clear", self._monitoring_detail()),
+                "stopping": ("Stopping…", "Releasing the camera."),
+                "error": ("Something went wrong", "Check the message below and try again."),
+            }[state]
+
+        self.status_title.setText(title)
+        self.status_detail.setText(self._state_detail or detail)
+        priority = self.fall_log.priority_now() if state == "fall" else None
+        self._refresh_reticle(priority)
+        self._refresh_banner(priority)
         self.refresh_stats()
+
+    def _refresh_reticle(self, priority: str | None) -> None:
+        state = self._state
+        self.video.set_reticle(state, QColor(STATE_STYLE[state][1]), streak=self._evidence,
+                               priority=priority, motion=self.motion)
+
+    def _refresh_banner(self, priority: str | None = None) -> None:
+        state = self._state
+        detail = ""
+        if state in ("fall", "alarm"):
+            minutes, seconds = divmod(max(0, int(self.fall_log.ongoing_seconds())), 60)
+            duration = f"{minutes}:{seconds:02d}"
+        if state == "fall":
+            _, word, _, _ = PRIORITY_META[priority]
+            still = self.fall_log.still_people()
+            posture = "No movement" if still else "Fall-like posture"
+            who = people_text(still) if still else self._who()
+            title = f"{word} · {posture} · {who} · down {duration}"
+            current = self.fall_log.current
+            timing = self._alarm_timing_text() + " " if current else ""
+            moving = current and any(self._aftermath.get(pid, {}).get("status") == "moving"
+                                     for pid in current["people"])
+            movement = "Movement detected. " if moving and not still else ""
+            detail = f"{timing}{movement}{HONESTY_SUBTEXT}"
+        elif state == "alarm":
+            title = f"LOCAL ALARM — {self._who()} down for {duration}"
+            detail = HONESTY_SUBTEXT
+        elif state == "monitoring":
+            if self._evidence:
+                who = f" · #{self._leader_id}" if self._leader_id else ""
+                title = f"Possible fall{who} · {self._evidence} of {CONSECUTIVE_FRAMES} frames"
+            else:
+                people = "person" if self._people == 1 else "people"
+                title = f"Monitoring · {self._people} {people} in view"
+        else:
+            title = {
+                "idle": CAMERA_OFF_TEXT,
+                "starting": "Starting camera and model…",
+                "stopping": "Stopping camera…",
+                "error": "Camera error",
+            }[state]
+            detail = self._state_detail or ""
+
+        self.banner_title.setText(title)
+        self.banner_detail.setText(detail)
+        self.banner_detail.setToolTip(detail if state == "error" else "")
+        self.banner_detail.setVisible(bool(detail))
+        self.silence_button.setVisible(state == "alarm" and self.alarm.ringing)
+        if self.banner.set_appearance(state, priority):
+            self.banner_opacity.setOpacity(.75)
+            self.motion.animate_value(self.banner, .75, 1.0, BASE,
+                                      self.banner_opacity.setOpacity, key="banner_fade")
 
     def _monitoring_detail(self) -> str:
         people = "No one in view" if self._people == 0 else (
@@ -451,9 +531,11 @@ class MainWindow(QMainWindow):
         return f"{people}. No fall posture detected."
 
     def refresh_live_text(self) -> None:
-        """Per-frame update: text only. Stylesheets change only when the state does."""
+        """Refresh monitoring copy and the reticle target from the latest frame."""
         if self._state == "monitoring" and not self._state_detail:
             self.status_detail.setText(self._monitoring_detail())
+        self._refresh_reticle(None)
+        self._refresh_banner()
         self.refresh_stats()
 
     def refresh_stats(self) -> None:
@@ -500,7 +582,7 @@ class MainWindow(QMainWindow):
             text = f"{word} · {who}" if who else word
             reason = self._urgency_reason(priority)
         self.urgency_label.setText(text)
-        self.urgency_label.setStyleSheet(f"color: {tone};" if tone else "")
+        set_label_color(self.urgency_label, tone or TEXT)
         self.urgency_reason.setText(reason)
 
     def _urgency_reason(self, priority: str) -> str:
@@ -541,13 +623,6 @@ class MainWindow(QMainWindow):
     def tick(self):
         self.clock_label.setText(QDateTime.currentDateTime().toString("ddd d MMM  ·  HH:mm:ss"))
         self.refresh_location()
-        if self._state in ("fall", "alarm"):
-            return  # flash_alert already refreshes these twice a second
-        self.refresh_stats()
-
-    @Slot()
-    def flash_alert(self):
-        self._flash = not self._flash
         self.apply_state()
 
     # -- camera lifecycle ----------------------------------------------------
@@ -637,6 +712,11 @@ class MainWindow(QMainWindow):
                 self.set_state(state)
             elif state == "monitoring":
                 self.refresh_live_text()  # people count / stats
+            elif state == "fall":
+                priority = self.fall_log.priority_now()
+                if self.banner.appearance != (state, priority):
+                    self._refresh_reticle(priority)
+                    self._refresh_banner(priority)
         finally:
             if worker is not None:
                 worker.frame_consumed()
@@ -685,7 +765,7 @@ class MainWindow(QMainWindow):
             self.video.show_message("Camera unavailable", self._error)
             self.set_state("error", self._error)
         else:
-            self.video.show_message("Camera is off", "Press Start monitoring to begin.")
+            self.video.show_message(CAMERA_OFF_TEXT, "")
             self.set_state("idle")
         if self._closing:
             self.close()
