@@ -2,11 +2,11 @@
 
 **As of:** 29 Nov 2026 · **Branch:** `main`
 
-All planned features are built and committed. The fall analysis reaches the
-window only since the 25 Nov hand-off fix, and it has been checked on synthetic
-stick-figure falls only — the next person's first job is to verify it on real
-hardware. Architecture and rules: [`CONTEXT.md`](CONTEXT.md). Setup and features
-for users: [`README.md`](README.md).
+All six Case Desk phases are implemented. The completed UI passed the
+offscreen Qt regression suite on macOS. Live-camera verification of that UI
+is pending. The fall analysis has been checked on synthetic stick-figure
+falls. See [`CONTEXT.md`](CONTEXT.md) for architecture and agent rules and
+[`README.md`](README.md) for setup and features.
 
 ## Status
 
@@ -15,14 +15,19 @@ for users: [`README.md`](README.md).
 | Fall confirmation (5 frames, same person), close-range guard, tracking | Working on a real camera (7 falls logged on 25 Nov at 15 fps, MacBook Air) |
 | Location watermark, fall log, emergency alarm, Discord alerts (fixed channel) | Working |
 | Fall analysis: movement after a fall, people around, sudden vs gradual, patterns, priority | Built; reaches the window since 25 Nov; needs a camera retest |
-| Urgency meter, Clear log | Built 25 Nov; needs a look on a real screen |
-| Automated tests (`tests/`, 10 tests) | All 10 passed on macOS with real PySide6 |
+| Clear log | Built 25 Nov; needs a look on a real screen |
+| Case Desk Phase 6 | 56 px Focus rail, responsive layout, shortcuts, accessible controls and camera Retry verified offscreen |
+| Case Desk Phase 5 | Fall log filters, event details, live updates, Retry and Clear log verified offscreen |
+| Case Desk Phase 4 | Alarm ring, collapsible cards, delivery receipts and diagnostics verified offscreen |
+| Case Desk Phase 3 | Spine, priority ladder, per-person case rows and Fall log link verified offscreen |
+| Case Desk Phase 2 | State-reactive reticle, high-contrast watermark and fixed-height banner verified offscreen |
+| Automated checks | All 48 tests and bytecode compilation passed on macOS |
 
 ## Do these first
 
 1. Camera retest: person A stands fully in view, then falls (onto a mat); person
    B stands about two body lengths away. Check A's label
-   (`FALL CONFIRMED (<pattern>)`), B's label (`- near #<A>`), the Urgency card,
+   (`FALL CONFIRMED (<pattern>)`), B's label (`- near #<A>`), the Cases card,
    the banner, the Fall log row (Priority, Type, After the fall, Help) and the
    Discord message. Keep the terminal's `[analysis] #…` line.
 2. Check whether GitHub has the latest `main` commits and push if needed.
@@ -31,6 +36,12 @@ for users: [`README.md`](README.md).
 
 | When | Change |
 |---|---|
+| 29 Nov | Completed Case Desk with Focus mode, keyboard shortcuts, accessible control names and camera Retry. |
+| 29 Nov | Added Fall log priority filters, a live row above history, event details and inline read-error recovery. |
+| 29 Nov | Added the local alarm ring, collapsible secondary cards, caregiver receipts and diagnostics with a saved Motion toggle. |
+| 29 Nov | Added the Cases sidebar with the spine and priority ladder, per-person disclosures, and the last-event link. |
+| 29 Nov | Added the Case Desk reticle, watermark scrim and fixed-height banner. The status clock now refreshes the countdown. |
+| 29 Nov | Added the Case Desk visual foundation and tests for GUI metadata and motion. |
 | 29 Nov | Reconciled the workspace and testing docs and added root agent instructions. |
 | 29 Nov | Protected active tests and docs in `cleanup-legacy.ps1` and restored the Windows CPU PyTorch and torchvision pins in `requirements.txt`. |
 | 29 Nov | Fixed the `gradual_pattern()` KeyError and added regression tests for missing wrists and sparse hip visibility. |

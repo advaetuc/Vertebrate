@@ -22,11 +22,12 @@ A local webcam fall monitor: it confirms a fall per person, describes how it hap
 ## One entry point. Three threads. A live view.
 
 `app.py` starts the application; all code is organised under `app_modules/`.
-The window is a dark control-room interface: green/red skeleton overlays with
-per-person labels on a live view, a status sidebar (urgency meter, people in
-view, frame rate, falls today, location, alarm setting, caregiver alerts), a
-live location/time watermark, and a banner coloured by how urgent the fall is,
-escalating to a pulsing **Emergency alarm**. It looks the same on Windows and
+The Case Desk window shows green/red skeleton overlays with per-person labels
+on a live view. Its sidebar shows cases, people in view, frame rate, posture
+events today, location, alarm settings and caregiver alerts. It has a
+live location/time watermark on a dark plate, a reticle that reacts to the
+monitoring state, and a fixed-height banner that shows fall priority and a
+steady **Local alarm** while the siren rings. It looks the same on Windows and
 macOS. Inference runs
 locally on the CPU. The application does not upload or record webcam footage;
 the only optional network use is a text alert to caregivers on Discord.
@@ -39,8 +40,12 @@ the only optional network use is a text alert to caregivers on Discord.
 - `app_modules/caregivers.py` — optional Discord caregiver alerts: sender, message format and setup window.
 - `app_modules/tracking.py` — per-person tracking (`PersonTracker`): IDs and each person's 5-frame fall check.
 - `app_modules/fallanalysis.py` — fall analysis: each person's last 8 s of keypoints (`PoseHistory`, measured in torso lengths so near and far people compare) and the detector's real frame rate (`FrameRateMeter`), movement after a fall, people around, sudden vs gradual and the priority of each fall.
-- `app_modules/falllogdialog.py` and the UI component modules (`videoview.py`, `urgencymeter.py`, `stattile.py`, `logomark.py`) — focused behavior and widgets.
-- `app_modules/common.py` — shared settings, constants, Qt imports, the posture rules and the video labels.
+- `app_modules/casepanel.py` and `urgencymeter.py` — the Cases sidebar, case rows, stillness gauge, and spine and priority meters.
+- `app_modules/alarmring.py` and `diagnostics.py` — the local alarm countdown ring and the header diagnostics popover.
+- `app_modules/focusrail.py` — the 56 px rail for camera, case, alarm and Fall log controls.
+- `app_modules/falllogdialog.py`, `videoview.py`, `stattile.py`, and `logomark.py` — other UI widgets.
+- `app_modules/common.py` — shared Qt imports, posture rules, video labels, and the Case Desk palette, focus styles, priority glyphs, and estimate labels.
+- `app_modules/motion.py` — banner and reticle transition durations and the saved reduced-motion preference.
 - `tests/` — automated tests (no camera needed); see *Testing the fall analysis*.
 
 ```mermaid
@@ -120,8 +125,25 @@ automatically. Prepare dependencies and weights before offline use.
 Click **Start monitoring**. Click **Stop** to release it. If camera 0 cannot open,
 close other camera applications and allow camera access (Windows: *Settings >
 Privacy & security > Camera*; macOS: *System Settings > Privacy & Security >
-Camera* for your terminal or editor). A stalled driver is reported while the
-window remains responsive.
+Camera* for your terminal or editor), then click **Retry** in the banner. A
+stalled driver is reported while the window remains responsive.
+
+### Focus mode and keyboard shortcuts
+
+Use **Focus mode** in the header to replace the sidebar with a 56 px rail and
+expand the video. The rail keeps camera controls, case priority and count,
+the local alarm, and the Fall log within reach. The header, banner and
+local-demo footer stay visible. The window normally has a 960×600 minimum.
+On narrow displays it can fit the available width and uses the rail below
+920 px.
+
+| Shortcut | Action |
+|---|---|
+| Ctrl+Return | Start or stop monitoring |
+| Ctrl+M | Silence the local alarm while it rings |
+| Ctrl+L | Open the Fall log |
+| F | Toggle Focus mode outside text, spin and combo inputs |
+| Esc | Close Diagnostics |
 
 ### Location watermark
 
@@ -141,19 +163,24 @@ history; a fall happening now appears live at the top. Each computer keeps its
 own file, `runtime/logs/falls/<device-name>.csv`, which opens in Excel or
 Numbers. No images or video are saved.
 
+Use the priority chips to filter history. **Recovered** includes events
+ending with Got up and displays their recorded priority. Select a row to
+inspect full timestamps, person IDs, stillness, alarm history, nearby help,
+location, and pattern signs.
+
 **Clearing the log:** the Fall log window's **Clear log…** button removes all
 recorded falls from the list after you confirm (Cancel is the default). The old
 file is not deleted: it is moved to `runtime/logs/falls/cleared/` with the date
 and time in its name, so it can be restored by moving it back. A fall that is
 being detected at that moment is not affected and is logged when it ends.
 
-### Emergency alarm
+### Local alarm
 
-In the sidebar's **Emergency alarm** card, set **Ring if fallen for** to the number of seconds a person may
-stay fallen before a loud siren rings on this device; choose **Off** (0) to
-disable it. The setting is remembered. While a fall is detected the banner
-counts down; when the alarm rings, the window comes to the front and a
-**Silence alarm** button appears. The alarm stops on its own when the person
+In the sidebar's **Local alarm** card, set **Ring if fallen for** to the number
+of seconds a person may stay fallen before a loud siren rings on this device.
+Choose **Off** (0) to disable it. The setting is remembered. The ring and
+banner show the countdown. When the alarm rings, the window comes to the
+front and **Silence alarm** appears in both places. The alarm stops when the person
 gets up, and ring/silence times are added to the fall log. Keep the device's
 volume up: the app cannot override a muted speaker. The siren sounds only on
 this device; to also reach people elsewhere, set up caregiver alerts.
@@ -166,6 +193,8 @@ nobody nearby responds, when the alarm rings and when the fall ends or they get
 up. Each message names the person (`#2`) and carries the priority colour, how
 they fell, who is around, the time, how long they have been down and the
 location with a Google Maps link. No images or video are ever sent.
+
+Expand **Caregiver alerts** to see the latest timestamped send receipt.
 
 1. In Discord, make a channel for the caregivers (or use an existing one).
 2. Choose how to connect:
@@ -306,9 +335,10 @@ fall log's new *Help* column shows, for example, "#1 with them after 6 s" or
 
 ### Frame rate and pose history
 
-The **Frames / second** tile shows how many frames the detector actually
-processes per second (hover it for the model time per frame). The terminal
-prints the same every 10 seconds as `[performance] …`, and each camera session
+Expand **Stats & Location** for detector FPS, people in view, posture events
+today, and location. The header **Diagnostics** button opens a 30-second FPS
+graph, median model time, history frame count, and the saved **Motion** toggle.
+The terminal prints detector timing every 10 seconds as `[performance] …`, and each camera session
 adds one row to `runtime/logs/performance/<device>.csv` (median and slowest
 rate, model time, frame size, system). Numbers only; never images.
 
@@ -317,15 +347,13 @@ measured in torso lengths (shoulders to hips), so a movement means the same
 whether the person is near or far from the camera. The fall analysis above
 (movement after a fall, people nearby, sudden vs gradual, patterns) is built on it.
 
-### Urgency meter
+### Cases sidebar
 
-The sidebar's **Urgency** card shows how urgent the ongoing fall is: three
-segments — Check, Urgent, Critical — filled in the same colour as the banner
-and the Discord alerts, with who it is and why (e.g. `CRITICAL · #2` / "No
-movement for 18 s", `URGENT · #1` / "Possible slip: fell backwards or onto the
-hips"). It turns green when the person gets up. Before a fall is confirmed it
-reads "Possible fall · #2 · 3 of 5 frames", so the five-frame confirmation is
-still visible.
+The **Cases** card shows the leading person's five-frame streak, then a
+Check, Urgent, or Critical ladder once a fall is confirmed. Each case shows
+the posture estimate, time down, stillness, and nearby help. Open **Why this
+reading?** for the signs behind the estimate. After an event ends, the
+**Last event** line opens the Fall log.
 
 ### Testing the fall analysis
 
@@ -342,9 +370,11 @@ still visible.
   `[analysis] #1: sudden (0.52 s), pattern slip [...]; priority urgent; body
   scale 91 px (standing frames); others: #2 3.1 torso lengths away (nearby)`.
   Send this line when reporting a wrong label.
-- **Automated tests** (no camera needed), from the project folder:
+- **Automated tests** (48 tests on macOS, including offscreen Qt GUI tests),
+  from the project folder:
   `.venv/bin/python -m unittest discover -s tests -v` on macOS, or
   `.venv\Scripts\python.exe -m unittest discover -s tests -v` on Windows.
+  Live-camera verification of the completed Case Desk is pending.
 
 ## Workspace after cleanup
 

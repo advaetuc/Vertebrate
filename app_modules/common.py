@@ -297,8 +297,10 @@ def find_gps_port() -> str | None:
     return None
 
 def paint_watermark(image: QImage, lines: list[str]) -> None:
-    """Draw a translucent location/time box in the bottom-left of the frame.
+    """Draw a high-contrast location and time plate in the bottom-left.
     GUI thread only. Sized from the frame width so it scales with the video."""
+    if image.isNull() or not lines:
+        return
     painter = QPainter(image)
     try:
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
@@ -310,15 +312,28 @@ def paint_watermark(image: QImage, lines: list[str]) -> None:
         metrics = painter.fontMetrics()
         pad = max(6, size // 2)
         line_height = metrics.height()
-        width = max(metrics.horizontalAdvance(line) for line in lines) + 2 * pad
+        rows = []
+        for line in lines:
+            stale = re.search(r"(\(fix \d+ min old\)|\b\d+ min old)\s*$", line)
+            if stale:
+                text = line[:stale.start()].rstrip()
+                rows.append((f"{text}  " if text else "", f"◷ {stale.group(1)}"))
+            else:
+                rows.append((line, ""))
+        width = max(metrics.horizontalAdvance(text) + metrics.horizontalAdvance(age)
+                    for text, age in rows) + 2 * pad
         height = line_height * len(lines) + 2 * pad
         x, y = 2 * pad, image.height() - height - 2 * pad
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor(0, 0, 0, 130))
+        painter.setPen(QPen(QColor(255, 255, 255, 28), 1))
+        painter.setBrush(QColor(11, 15, 20, 224))
         painter.drawRoundedRect(QRectF(x, y, width, height), pad, pad)
-        painter.setPen(QColor(255, 255, 255, 220))
-        for i, line in enumerate(lines):
-            painter.drawText(x + pad, y + pad + metrics.ascent() + i * line_height, line)
+        for i, (text, age) in enumerate(rows):
+            baseline = y + pad + metrics.ascent() + i * line_height
+            painter.setPen(QColor(TEXT))
+            painter.drawText(x + pad, baseline, text)
+            if age:
+                painter.setPen(QColor(AMBER))
+                painter.drawText(x + pad + metrics.horizontalAdvance(text), baseline, age)
     finally:
         painter.end()
 
@@ -371,17 +386,27 @@ SURFACE = "#11161E"
 
 SURFACE_2 = "#0D1218"
 
-BORDER = "#1E2733"
+SURFACE_RAISED = "#18202B"
+
+BORDER_SUBTLE = "#1E2733"
+
+BORDER_STRONG = "#334155"
+
+BORDER = BORDER_SUBTLE
 
 TEXT = "#E6EDF5"
 
-MUTED = "#8A97A8"
+MUTED = "#A9B4C2"
+
+TEXT_SUBTLE = "#8B97A8"
 
 FAINT = "#5F6B7B"
 
 ACCENT = "#2DD4BF"
 
 ACCENT_2 = "#38BDF8"
+
+FOCUS = "#9CCBFF"
 
 OK = "#34D399"
 
@@ -392,6 +417,27 @@ WARN = "#FF8A4C"
 DANGER = "#F04452"
 
 DANGER_DEEP = "#A51D2B"
+
+# GUI presentation only. Priority entries are (glyph, label, filled rungs, color).
+PRIORITY_META = {
+    "check": ("◔", "CHECK", 1, AMBER),
+    "urgent": ("▲", "URGENT", 2, WARN),
+    "critical": ("⬣", "CRITICAL", 3, DANGER),
+    "recovered": ("✓", "RECOVERED", 0, OK),
+}
+
+GUI_PATTERN_LABEL = {
+    "collapse": "Collapse-like (estimate)",
+    "slip": "Slip-like (estimate)",
+    "trip": "Trip-like (estimate)",
+    "chest": "Hand near chest (possible sign)",
+    "unsteady": "Unsteady before falling (estimate)",
+    "controlled": "Slow, controlled descent (estimate)",
+}
+
+HONESTY_SUBTEXT = "Detected posture only — not a confirmed injury. Nobody is called."
+LOCAL_DEMO_FOOTER = "Local demo — no external emergency dispatch."
+CAMERA_OFF_TEXT = "Camera off. Nothing is recorded or uploaded."
 
 STATE_STYLE = {
     "idle": ("STANDBY", FAINT),
@@ -425,66 +471,131 @@ def make_label(text: str = "", size: int = 14, weight=QFont.Weight.Normal, *, mo
 def caption(text: str) -> QLabel:
     return make_label(text.upper(), 11, QFont.Weight.Bold, obj="caption", spacing=1.4)
 
+def set_label_color(label: QLabel, color: str) -> None:
+    palette = label.palette()
+    role = QPalette.ColorRole.WindowText
+    tone = QColor(color)
+    if palette.color(role) != tone:
+        palette.setColor(role, tone)
+        label.setPalette(palette)
+
+def paint_speaker(painter: QPainter, rect: QRectF, color: QColor) -> None:
+    """Draw the local alarm speaker inside a square in logical pixels."""
+    painter.save()
+    painter.translate(rect.topLeft())
+    painter.scale(rect.width() / 20, rect.height() / 20)
+    body = QPainterPath()
+    body.moveTo(2, 7)
+    body.lineTo(6, 7)
+    body.lineTo(11, 3)
+    body.lineTo(11, 17)
+    body.lineTo(6, 13)
+    body.lineTo(2, 13)
+    body.closeSubpath()
+    painter.fillPath(body, color)
+    waves = QPainterPath()
+    waves.moveTo(14, 7)
+    waves.quadTo(17, 10, 14, 13)
+    waves.moveTo(16, 4)
+    waves.quadTo(22, 10, 16, 16)
+    painter.setBrush(Qt.BrushStyle.NoBrush)
+    painter.setPen(QPen(color, 1.5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+    painter.drawPath(waves)
+    painter.restore()
+
 STYLESHEET = f"""
 QMainWindow, QDialog {{ background: {BG}; }}
 QWidget#root, QWidget#sideInner {{ background: transparent; }}
-QLabel {{ color: {TEXT}; background: transparent; }}
+QLabel {{ background: transparent; }}
 QLabel#muted {{ color: {MUTED}; }}
-QLabel#caption {{ color: {FAINT}; }}
-QLabel#chip {{ color: #AEB9C7; background: {SURFACE}; border: 1px solid {BORDER};
+QLabel#caption {{ color: {TEXT_SUBTLE}; }}
+QLabel#chip {{ color: {MUTED}; background: {SURFACE_RAISED}; border: 1px solid {BORDER_SUBTLE};
               border-radius: 12px; padding: 5px 12px; }}
+QLabel#caseBadge {{ background: {BG}; border: 1px solid {BORDER_SUBTLE};
+                   border-radius: 5px; padding: 3px 6px; }}
+QLabel#receipt {{ background: {SURFACE_RAISED}; border: 1px solid {BORDER_SUBTLE};
+                 border-radius: 8px; padding: 4px 8px; }}
+QLabel#railBadge {{ background: {SURFACE_2}; border: 1px solid {BORDER_SUBTLE}; border-radius: 8px; }}
 QLabel#dialogTitle {{ font-size: 22px; font-weight: 600; }}
 QLabel#subtitle {{ color: {MUTED}; }}
-QFrame#header {{ border: none; border-bottom: 1px solid #161D27; }}
-QFrame#card {{ background: {SURFACE}; border: 1px solid {BORDER}; border-radius: 16px; }}
-QFrame#tile {{ background: {SURFACE_2}; border: 1px solid #19212C; border-radius: 12px; }}
+QFrame#header {{ border: none; border-bottom: 1px solid {BORDER_SUBTLE}; }}
+QFrame#card {{ background: {SURFACE}; border: 1px solid {BORDER_SUBTLE}; border-radius: 12px; }}
+QFrame#tile {{ background: {SURFACE_2}; border: 1px solid {BORDER_SUBTLE}; border-radius: 12px; }}
+QFrame#caseRow {{ background: {SURFACE_2}; border: 1px solid {BORDER_SUBTLE}; border-radius: 8px; }}
+QFrame#diagnostics {{ background: {SURFACE}; border: 1px solid {BORDER_STRONG}; border-radius: 12px; }}
+QFrame#focusRail {{ background: {SURFACE}; border: 1px solid {BORDER_SUBTLE}; border-radius: 12px; }}
+QFrame#logError {{ background: {SURFACE}; border: 1px solid {BORDER_STRONG};
+                  border-left: 3px solid {DANGER}; border-radius: 8px; }}
 
-QPushButton {{ color: {TEXT}; background: #18202B; border: 1px solid #263140;
-              border-radius: 10px; padding: 11px 20px; font-weight: 600; }}
-QPushButton:hover {{ background: #1E2835; border-color: #33404F; }}
-QPushButton:pressed {{ background: #151C26; }}
-QPushButton:disabled {{ color: #4E5A69; background: #121820; border-color: #1A222D; }}
-QPushButton#primary {{ color: #04131A; border: none; font-weight: 700;
-    background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 {ACCENT}, stop:1 {ACCENT_2}); }}
-QPushButton#primary:hover {{
-    background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #5EEAD4, stop:1 #7DD3FC); }}
-QPushButton#primary:disabled {{ color: #4E5A69; background: #121820; border: 1px solid #1A222D; }}
+QPushButton, QSpinBox, QLineEdit, QComboBox, QCheckBox {{
+    color: {TEXT}; border: 1px solid {BORDER_STRONG}; border-radius: 8px; min-height: 34px; }}
+QPushButton {{ background: {SURFACE_RAISED}; padding: 0 16px; font-weight: 600; }}
+QPushButton:hover {{ background: #222D3B; }}
+QPushButton:pressed {{ background: {SURFACE_2}; }}
+QPushButton#primary {{ color: {BG}; background: {ACCENT}; font-weight: 700; }}
+QPushButton#primary:hover {{ background: #5EEAD4; }}
+QPushButton#primary:pressed {{ background: #20BBA9; }}
 QPushButton#ghost {{ background: transparent; }}
-QPushButton#ghost:hover {{ background: #18202B; }}
-QPushButton#ghost:disabled {{ background: transparent; }}
-QPushButton#step {{ padding: 0px; min-width: 34px; max-width: 34px; min-height: 34px; max-height: 34px;
-                   border-radius: 9px; font-size: 18px; }}
-QPushButton#silence {{ color: {DANGER_DEEP}; background: #FFFFFF; border: none; font-weight: 800;
-                      padding: 11px 22px; }}
+QPushButton#ghost:hover {{ background: {SURFACE_RAISED}; }}
+QPushButton#ghost:pressed {{ background: {SURFACE_2}; }}
+QPushButton#caseLink {{ color: {MUTED}; background: transparent; text-align: left; padding: 0 5px; }}
+QPushButton#caseLink:!focus {{ border-color: transparent; }}
+QPushButton#caseLink:hover {{ color: {TEXT}; background: {SURFACE_RAISED}; }}
+QPushButton#caseLink:pressed {{ background: {SURFACE_2}; }}
+QPushButton#logFilter {{ border-radius: 16px; padding: 0 12px; }}
+QPushButton#logFilter:checked {{ background: {SURFACE_2}; }}
+QPushButton#logFilter:checked:!focus {{ border-color: {ACCENT}; }}
+QPushButton#step, QPushButton#focusToggle {{
+    padding: 0px; min-width: 34px; max-width: 34px; min-height: 34px; max-height: 34px; font-size: 18px; }}
+QPushButton#focusToggle:checked {{ color: {ACCENT}; background: {SURFACE_2}; }}
+QPushButton#focusToggle:checked:!focus {{ border-color: {ACCENT}; }}
+QPushButton#railButton {{ padding: 0; font-size: 17px; }}
+QPushButton#silence {{ color: {DANGER_DEEP}; background: #FFFFFF; font-weight: 800; }}
 QPushButton#silence:hover {{ background: #FFE4E6; }}
+QPushButton#silence:pressed {{ background: #FECDD3; }}
+QFrame#focusRail QPushButton#silence {{ padding: 0; }}
 
-QSpinBox {{ color: {TEXT}; background: {SURFACE_2}; border: 1px solid #263140; border-radius: 9px;
-           padding: 6px 4px; min-width: 72px; min-height: 20px; font-weight: 700;
-           selection-background-color: #2B6F8F; }}
-QSpinBox:focus {{ border-color: {ACCENT}; }}
+QSpinBox, QLineEdit, QComboBox {{ background: {SURFACE_2}; padding: 0 10px;
+                                selection-background-color: #2B6F8F; }}
+QSpinBox {{ padding: 0 4px; min-width: 72px; font-weight: 700; }}
+QComboBox {{ padding-right: 24px; }}
+QSpinBox:hover, QLineEdit:hover, QComboBox:hover {{ background: {SURFACE}; }}
+QComboBox:on {{ background: {SURFACE_RAISED}; }}
+QComboBox QAbstractItemView {{ color: {TEXT}; background: {SURFACE_RAISED};
+                              border: 1px solid {BORDER_STRONG}; selection-background-color: #1F3A4D; }}
+QCheckBox {{ border-color: transparent; padding: 0 6px; spacing: 8px; }}
+QCheckBox:hover {{ background: {SURFACE_RAISED}; }}
+QCheckBox:pressed {{ background: {SURFACE}; }}
+
+QPushButton:focus, QSpinBox:focus, QLineEdit:focus, QComboBox:focus, QCheckBox:focus {{
+    border: 2px solid {FOCUS}; }}
+QPushButton:disabled, QPushButton#primary:disabled, QPushButton#ghost:disabled,
+QPushButton#silence:disabled, QSpinBox:disabled, QLineEdit:disabled, QComboBox:disabled, QCheckBox:disabled {{
+    color: {FAINT}; background: {SURFACE}; border: 1px solid {BORDER_SUBTLE}; }}
+QSpinBox QLineEdit, QComboBox QLineEdit {{
+    background: transparent; border: none; padding: 0; min-height: 0; }}
 
 QScrollArea {{ background: transparent; border: none; }}
 QScrollBar:vertical {{ background: transparent; width: 8px; margin: 2px; }}
-QScrollBar::handle:vertical {{ background: #263140; border-radius: 4px; min-height: 30px; }}
-QScrollBar::handle:vertical:hover {{ background: #33404F; }}
+QScrollBar::handle:vertical {{ background: {BORDER_STRONG}; border-radius: 4px; min-height: 30px; }}
+QScrollBar::handle:vertical:hover {{ background: {FAINT}; }}
 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height: 0px; }}
 QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{ background: none; }}
+QScrollBar:horizontal {{ background: transparent; height: 10px; margin: 2px; }}
+QScrollBar::handle:horizontal {{ background: {BORDER_STRONG}; border-radius: 4px; min-width: 30px; }}
+QScrollBar::handle:horizontal:hover {{ background: {FAINT}; }}
+QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {{ width: 0px; }}
+QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal {{ background: none; }}
 
-QToolTip {{ color: {TEXT}; background: #18202B; border: 1px solid #2A3644; padding: 6px 8px; }}
-
-QLineEdit, QComboBox {{ color: {TEXT}; background: {SURFACE_2}; border: 1px solid #263140; border-radius: 9px;
-                       padding: 9px 12px; selection-background-color: #2B6F8F; }}
-QLineEdit:focus, QComboBox:focus {{ border-color: {ACCENT}; }}
-QComboBox QAbstractItemView {{ color: {TEXT}; background: #141B24; border: 1px solid #263140;
-                              selection-background-color: #1F3A4D; }}
-QCheckBox {{ color: {TEXT}; spacing: 10px; }}
+QToolTip {{ color: {TEXT}; background: {SURFACE_RAISED}; border: 1px solid {BORDER_STRONG};
+            padding: 6px 8px; }}
 
 QTableWidget {{ color: {TEXT}; background: {SURFACE_2}; alternate-background-color: {SURFACE};
-               gridline-color: #19212C; border: 1px solid {BORDER}; border-radius: 12px; }}
+               gridline-color: {BORDER_SUBTLE}; border: 1px solid {BORDER_SUBTLE}; border-radius: 12px; }}
 QTableWidget::item {{ padding: 6px 10px; }}
 QTableWidget::item:selected {{ background: #1F3A4D; color: {TEXT}; }}
-QHeaderView::section {{ background: #141B24; color: {MUTED}; border: none;
-                       border-bottom: 1px solid {BORDER}; padding: 9px 10px; font-weight: 600; }}
+QHeaderView::section {{ background: {SURFACE_RAISED}; color: {MUTED}; border: none;
+                       border-bottom: 1px solid {BORDER_SUBTLE}; padding: 9px 10px; font-weight: 600; }}
 """
 
 def apply_dark_theme(application: QApplication) -> None:
@@ -497,13 +608,14 @@ def apply_dark_theme(application: QApplication) -> None:
     palette = QPalette()
     roles = QPalette.ColorRole
     for role, color in ((roles.Window, BG), (roles.WindowText, TEXT), (roles.Base, SURFACE_2),
-                        (roles.AlternateBase, SURFACE), (roles.Text, TEXT), (roles.Button, "#18202B"),
+                        (roles.AlternateBase, SURFACE), (roles.Text, TEXT), (roles.Button, SURFACE_RAISED),
                         (roles.ButtonText, TEXT), (roles.Highlight, "#2B6F8F"), (roles.HighlightedText, "#FFFFFF"),
-                        (roles.ToolTipBase, "#18202B"), (roles.ToolTipText, TEXT), (roles.PlaceholderText, FAINT),
+                        (roles.ToolTipBase, SURFACE_RAISED), (roles.ToolTipText, TEXT),
+                        (roles.PlaceholderText, TEXT_SUBTLE),
                         (roles.Link, ACCENT_2)):
         palette.setColor(role, QColor(color))
     for role in (roles.Text, roles.ButtonText, roles.WindowText):
-        palette.setColor(QPalette.ColorGroup.Disabled, role, QColor("#4E5A69"))
+        palette.setColor(QPalette.ColorGroup.Disabled, role, QColor(FAINT))
     application.setPalette(palette)
     # Segoe UI on Windows, SF Pro on macOS: whatever the platform's UI font is.
     font = QFontDatabase.systemFont(QFontDatabase.SystemFont.GeneralFont)

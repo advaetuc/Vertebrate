@@ -2,7 +2,7 @@
 
 **Role:** Repository-specific source of truth for engineers and coding agents.  
 **Active application:** `app.py` (launcher) + the `app_modules/` package.  
-**Reconciled:** 2026-11-29, against `main` at `23856bf`.\
+**Reconciled:** 2026-11-29 through Case Desk Phase 6.\
 **Handoff state:** see `HANDOFF.md` (status, open items, next steps).
 
 This document describes the inspected workspace. It distinguishes active code
@@ -263,7 +263,7 @@ event and returns one-shot changes: `critical`, `moving_again`, `helper`,
 `no_response`. The first Discord alert of a fall waits in `_start_pending` until
 everyone's type is final or 1.5 s has passed; any other message flushes it
 first. `FallLog.priority_now()` drives the banner colour and title, and the
-Urgency meter. A fall ends "Got up" when someone in it recovered and nobody is
+Cases priority ladder. A fall ends "Got up" when someone in it recovered and nobody is
 lying still.
 
 ### Data architecture and state
@@ -309,10 +309,14 @@ App closed. `priority` is the highest the fall reached (recovered excluded).
 Location is the fix at the start (or the first during the event). The device
 name is the host name; each device writes its own file.
 
-The **Fall log** button opens a non-modal `FallLogDialog`: newest first, an
-ongoing fall live on top, columns Fall detected at, Ended at, Duration, Person,
-Priority (coloured), Type, After the fall, Help, Alarm, Location, Location
-source, Ended by; totals; **Open log file location**; and **Clear log…**.
+The **Fall log** button opens a non-modal `FallLogDialog` with priority
+filters, a seven-column table, and details for the selected event. The live
+event stays above filtered history and its one-second updates preserve the
+selection. The Recovered filter includes events ending with Got up and the
+table displays their recorded priority. The detail card shows timestamps,
+person IDs, alarm and stillness information, help, location, and pattern signs.
+Read errors appear inline with **Retry**. **Open log file location** opens the
+CSV folder.
 Clear log asks first (warning dialog, Cancel default and Escape), then
 `FallLog.clear()` moves the file to
 `runtime/logs/falls/cleared/<device>-cleared-<YYYYmmdd-HHMMSS>.csv` (a rename,
@@ -328,26 +332,47 @@ look the same. Colours are constants above `STYLESHEET`: a teal accent for
 actions; priority colours amber (check), orange (urgent), red (critical) and
 green (recovered / all clear). Numbers use the fixed-width system font.
 
-- **Header:** logo mark, product name, device chip, live clock, state pill.
-- **Main column:** the banner, the live view (`VideoView`: state-coloured
-  border, LIVE tag, placeholder when off) and Start monitoring / Stop / Fall log
-  buttons. The banner during a fall takes the priority colour and reads e.g.
-  "Urgent · Possible slip — person #2" with the time down, movement, who is
-  around and the alarm countdown; lying still turns it to "Critical · No
-  movement — person #2 lying still". When the siren rings it becomes a pulsing
-  red "EMERGENCY ALARM" with a **Silence alarm** button.
-- **Sidebar (scrolls on small windows):** Status card; **Urgency** card
-  (`UrgencyMeter`: Check / Urgent / Critical segments in the priority colour,
-  green when recovered, with who and why from `refresh_urgency()`; before
-  confirmation "Possible fall · #2 · 3 of 5 frames"); Live stats (people in
-  view, detector frames per second, falls today, alarm countdown); Location;
-  Emergency alarm setting; Caregiver alerts card.
+The Case Desk stylesheet uses flat surfaces and a light-blue keyboard focus
+ring. The banner and reticle use GUI-only priority glyphs from `common.py`
+and one-shot transitions from `MotionController`. The controller stores
+`ui/reduced_motion` in the per-user Vertebrate settings.
+
+- **Header:** logo mark, product name, device chip, live clock, state pill,
+  Diagnostics, and Focus mode. `DiagnosticsPopover` uses `stats_ready` for model timing,
+  history frame count and a 30-second FPS sparkline. The one-second clock
+  checks for stale readings. The Motion toggle saves the existing preference.
+- **Main column:** a fixed-height status banner, the live view and Start
+  monitoring / Stop / Fall log buttons. `VideoView` draws corner brackets
+  during monitoring, lengthens them with the detected streak, and draws a
+  full priority or alarm frame with a badge during an alert. The banner
+  shows the priority, time down and alarm countdown during a fall. A steady
+  red **Local alarm** banner and **Silence alarm** button accompany the siren.
+  Camera errors show **Retry** in that same position. It becomes enabled
+  once the previous camera worker has finished.
+- **Sidebar (scrolls on small windows):** Status and **Cases**, followed by
+  Local alarm and collapsible Caregiver alerts and Stats & Location cards.
+  `AlarmRing` displays the current alarm state beside the delay controls.
+  Caregiver alerts shows a timestamped sending, delivered, or failed receipt.
+  `CasePanel` displays the leading person's streak, then the event priority
+  ladder and per-person reports sorted by priority and ID. Rows preserve
+  their disclosure state as reports change. The last-event link opens the
+  Fall log while idle or monitoring between events.
+- **Focus mode:** `FocusRail` replaces the 360 px sidebar with a 56 px rail
+  for Start/Stop, case priority and count, alarm and Fall log. The header,
+  fixed-height banner and local-demo footer stay visible. The standard minimum
+  is 960×600. On narrower displays the window can fit the available width
+  and uses the rail below 920 px, restoring the manual choice when wider.
+
+Use **Ctrl+Return** for Start/Stop, **Ctrl+M** to silence a ringing alarm,
+**Ctrl+L** to open the Fall log, **F** to toggle Focus mode outside text,
+spin and combo inputs, and **Esc** to dismiss Diagnostics.
 
 `MainWindow.set_state()` drives the window from one state: idle, starting,
-monitoring, fall, alarm, stopping, error. Stylesheets change only when the state
-(or the alarm pulse) changes; per-frame updates touch text only.
+monitoring, fall, alarm, stopping, error. The one-second clock refreshes
+elapsed and countdown text. The banner fades once when its state or priority
+changes, and the reticle animates only when its bracket target changes.
 
-### Emergency alarm
+### Local alarm
 
 **Ring if fallen for** (0–600 s, 0 = Off, default 30 s) is saved with
 `QSettings`. `check_alarm()` runs every 250 ms while the camera is on and on
@@ -429,8 +454,9 @@ receiver** (`"nmea"`, only when `find_gps_port()` finds a likely GPS serial
 port; `VERTEBRATE_GPS_PORT` overrides or `off` disables; `VERTEBRATE_GPS_BAUD`
 defaults to 9600) and the **system location** (`"winrt"` / `"corelocation"`).
 A receiver fix newer than 10 s wins. `paint_watermark()` draws coordinates,
-accuracy, local date/time and the source on each displayed frame. Fixes are
-held in memory only.
+accuracy, local date/time and the source on a dark plate on each displayed
+frame. Amber text and a clock glyph identify stale fixes. Fixes are held in
+memory only.
 
 ### Platform support
 
@@ -457,12 +483,17 @@ Vertebrate/
 │   ├── tracking.py                # PersonTracker, Track, helper exemption
 │   ├── fallanalysis.py            # Pose history, post-fall watch, bystanders, type, patterns, priority
 │   ├── mainwindow.py              # MainWindow: UI, fall/alert/alarm flow
+│   ├── motion.py                  # Saved motion preference and one-shot transitions
 │   ├── falllog.py                 # FallLog: events, CSV, clear()
 │   ├── falllogdialog.py           # Fall log window, Clear log
 │   ├── caregivers.py              # Discord notifier and setup dialog
+│   ├── diagnostics.py             # Worker timing sparkline and motion toggle
+│   ├── focusrail.py               # Compact camera, case, alarm and log controls
 │   ├── locationfeed.py            # GPS receiver / OS location
 │   ├── alarmsound.py              # Siren
-│   ├── urgencymeter.py            # Urgency meter widget
+│   ├── alarmring.py                # Local alarm countdown and ringing indicator
+│   ├── casepanel.py               # Case reports, stillness gauge and last-event link
+│   ├── urgencymeter.py            # Five-vertebra spine and three-rung priority ladder
 │   └── videoview.py, stattile.py, logomark.py   # Widgets
 ├── tests/                         # unittest: frame signal, fall analysis, fall log
 ├── README.md                      # Setup and features for users
@@ -597,17 +628,24 @@ Automated tests use `unittest` and need no camera:
 | `tests/test_frame_signal.py` | 2 | Analysis dict survives a real queued `frame_ready`; slot type matches |
 | `tests/test_fall_analysis.py` | 5 | Bystanders near someone already lying or lying toward the camera, sudden-fall timing, and gradual falls with missing wrists or sparse hips |
 | `tests/test_fall_log.py` | 3 | Clear log keeps a byte-identical backup; a fall in progress survives; nothing to clear |
-| **Total** | **10** | |
+| `tests/test_ui_foundation.py` | 6 | GUI metadata coverage, motion settings, instant updates and keyed interruption |
+| `tests/test_ui_phase2.py` | 7 | Offscreen banner, frame updates, reticle transitions and watermark |
+| `tests/test_ui_phase3.py` | 6 | Offscreen spine and ladder, stillness, case updates and Fall log link |
+| `tests/test_ui_phase4.py` | 6 | Alarm ring, collapsible cards, caregiver receipts and diagnostics |
+| `tests/test_ui_phase5.py` | 6 | Fall log filters, details, live updates, retry and clear actions |
+| `tests/test_ui_phase6.py` | 7 | Focus rail, responsive layout, shortcuts, accessibility and Retry |
+| **Total** | **48** | |
 
-All 10 tests passed on macOS on 29 Nov 2026 using
-`.venv/bin/python -m unittest discover -s tests -v`, including the frame signal
-tests with real PySide6.
-Add focused tests for every change to posture rules, tracking, analysis or the
-fall log. Then test with a real webcam: one person stands and falls while a
-second stands nearby; check the video labels, the `[analysis]` line, the
-Urgency card, the banner, the fall log row and the Discord message. Mock and
-synthetic results are not physical-camera verification; never present them as
-accuracy figures.
+The 48-test suite passed on macOS on 29 Nov 2026 using real PySide6.
+The Case Desk checks run offscreen with simulated signals and isolated log
+and settings files. Bytecode compilation also passed with
+`.venv/bin/python -m compileall -q app.py app_modules tests`.
+
+Live-camera verification of the completed Case Desk is pending. That pass
+covers Start/Stop and Retry on hardware, video labels and the `[analysis]`
+line, the Cases card and banner, the local siren, the Fall log, and the Discord
+message. Add focused tests for changes to posture rules, tracking, analysis,
+or the fall log.
 
 ---
 

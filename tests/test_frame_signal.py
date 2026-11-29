@@ -15,8 +15,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from PySide6.QtCore import QCoreApplication, QObject, Qt, QTimer, Slot  # noqa: E402
+from PySide6.QtCore import QObject, Qt, QTimer, Slot  # noqa: E402
 from PySide6.QtGui import QImage  # noqa: E402
+from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from app_modules.camerathread import CameraThread  # noqa: E402
 
@@ -33,7 +34,7 @@ class _Receiver(QObject):
 
 class FrameSignalTest(unittest.TestCase):
     def test_analysis_survives_a_queued_signal(self):
-        app = QCoreApplication.instance() or QCoreApplication([])
+        app = QApplication.instance() or QApplication(["vertebrate-tests", "-platform", "offscreen"])
         worker = CameraThread()
         receiver = _Receiver()
         worker.frame_ready.connect(receiver.take, Qt.ConnectionType.QueuedConnection)

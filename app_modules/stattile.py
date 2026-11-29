@@ -8,11 +8,12 @@ class StatTile(QFrame):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(14, 12, 14, 12)
         layout.setSpacing(2)
+        layout.setAlignment(Qt.AlignmentFlag.AlignTop)
         self.value = make_label("—", 22, QFont.Weight.Bold, mono=True)
         layout.addWidget(self.value)
-        layout.addWidget(make_label(title, 12, obj="muted"))
+        layout.addWidget(make_label(title, 12, obj="muted", wrap=True))
 
     def set(self, text: str, color: str | None = None) -> None:
         self.value.setText(text)
-        self.value.setStyleSheet(f"color: {color};" if color else "")
+        set_label_color(self.value, color or TEXT)
 
