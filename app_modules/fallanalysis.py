@@ -538,7 +538,8 @@ def gradual_pattern(history: PoseHistory, descent: dict) -> dict:
     """Pattern of a GRADUAL fall from the seconds before and during the descent:
     hand held to the chest -> 'chest'; swaying or arms out reaching for
     support -> 'unsteady'; a smooth descent or sitting first -> 'controlled'."""
-    out = {"pattern": "unclear"}
+    out = {"pattern": "unclear", "chest_s": None, "sway": None,
+           "reaching": None, "sat_first": None, "smooth": None}
     scale = history.body_scale()
     samples = history.samples
     if not scale or len(samples) < 6:

@@ -93,6 +93,45 @@ class FallAnalysisTest(unittest.TestCase):
         self.assertEqual(report["fall_type"], "sudden")
         self.assertLess(abs(report["descent_s"] - 0.5), 0.2)
 
+    def test_gradual_fall_with_zeroed_wrists(self):
+        history = fa.PoseHistory()
+        upright, down = standing(400, 650, 90), lying(400, 650, 90)
+        for i in range(5 * FPS):
+            t = i / FPS
+            f = min(max((t - 1) / 3, 0), 1)
+            keypoints = upright * (1 - f) + down * f
+            keypoints[9:11] = 0
+            box = box_of(keypoints, 90)
+            history.append(t, box, keypoints, posture_state(box, keypoints, W, H))
+
+        descent = fa.descent_analysis(history)
+        self.assertEqual(descent["type"], "gradual")
+        expected = {"pattern": "controlled", "chest_s": None, "sway": False,
+                    "reaching": None, "sat_first": False, "smooth": True}
+        self.assertEqual(fa.gradual_pattern(history, descent), expected)
+        self.assertEqual(fa.fall_pattern(history, descent),
+                         {"first_contact": None, "direction": None, "arms": None, **expected})
+
+    def test_gradual_pattern_with_sparse_hips(self):
+        history = fa.PoseHistory()
+        upright, down = standing(400, 650, 90), lying(400, 650, 90)
+        for i in range(9):
+            t = i / 2
+            f = min(max((t - 1) / 2, 0), 1)
+            keypoints = upright * (1 - f) + down * f
+            if i not in (0, 4, 8):
+                keypoints[11:13] = 0
+            box = box_of(keypoints, 90)
+            history.append(t, box, keypoints, posture_state(box, keypoints, W, H))
+
+        # Supply the descent window because the occluded hips cannot time it.
+        descent = {"type": "gradual", "t_start": 1.2, "t_end": 2.8}
+        expected = {"pattern": "unclear", "chest_s": None, "sway": None,
+                    "reaching": None, "sat_first": None, "smooth": None}
+        self.assertEqual(fa.gradual_pattern(history, descent), expected)
+        self.assertEqual(fa.fall_pattern(history, descent),
+                         {"first_contact": None, "direction": None, "arms": None, **expected})
+
 
 if __name__ == "__main__":
     unittest.main()
