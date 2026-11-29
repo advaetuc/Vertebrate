@@ -341,6 +341,12 @@ PRIORITY_STYLE = {          # emoji, word, Discord colour, colour in the window
     "check":     ("🟡", "CHECK", 0xF5B83D, AMBER),
     "recovered": ("🟢", "RECOVERED", 0x34D399, OK),
 }
+# Fall Engine v2 Phase 4: pattern escalations, downgrade dwell, posture now.
+COLLAPSE_STILL_S = 4.0     # a collapse still this long (and not moving) -> critical
+CHEST_STILL_S = 8.0        # a hand-to-chest fall still this long (and not moving) -> critical
+PRIORITY_DWELL_S = 1.5     # a lower priority must hold this long before the shown one drops
+SIT_HOLD_S = 1.0           # seen not fallen for this long (and not got up) = sitting now
+POSTURE_SEEN_S = 1.0       # not seen for this long = posture now unknown
 
 
 def _filtered(history: PoseHistory):
@@ -515,22 +521,56 @@ def pattern_detail(report: dict) -> str:
     return text[:1].upper() + text[1:]
 
 
+def _known_false(value) -> bool:
+    """False only when known to be false: a missing or unknown (None) flag is
+    never benign evidence, so it can never open the way to "check"."""
+    return value is not None and not value
+
+
+def _stillness_critical(report: dict) -> bool:
+    return report.get("status") == "still" or bool(report.get("critical") and report.get("status") != "moving")
+
+
+def _kinetic_critical(report: dict) -> bool:
+    """Critical from the pattern: a collapse (possible loss of consciousness) or a
+    hand held to the chest (possible chest pain), followed by lying still."""
+    if report.get("status") == "moving":
+        return False
+    still_s = report.get("still_s") or 0.0
+    pattern = report.get("pattern")
+    return ((pattern == "collapse" and still_s >= COLLAPSE_STILL_S)
+            or (pattern == "chest" and still_s >= CHEST_STILL_S))
+
+
 def priority_of(report: dict) -> str:
-    """Priority for one fallen person:
-    got up -> recovered; lying still, a collapse and not moving since, or a
-    hand held to the chest -> critical; a slow, controlled descent -> check;
-    everything else (sudden, unsteady, unclear) -> urgent."""
+    """Priority for one fallen person (Fall Engine v2 Phase 4; pure, reads only):
+    got up -> recovered; lying still (stillness), or a collapse still for
+    COLLAPSE_STILL_S / hand to chest still for CHEST_STILL_S -> critical; only
+    positive evidence of a slow, controlled fall from standing with nobody
+    failing to respond -> check; everything else, including anything unknown
+    or unclear -> urgent (the floor for an unexplained fall)."""
     if report.get("status") == "recovered":
         return "recovered"
-    if report.get("status") == "still" or (report.get("critical") and report.get("status") != "moving"):
+    if _stillness_critical(report) or _kinetic_critical(report):
         return "critical"
-    if report.get("pattern") == "collapse" and report.get("status") != "moving":
-        return "critical"  # sudden, no protective reaction: possible loss of consciousness
-    if report.get("pattern") == "chest":
-        return "critical"  # possible chest pain: even if they are moving
-    if report.get("pattern") == "controlled" and not report.get("borderline"):
+    if (report.get("fall_type") == "gradual" and report.get("pattern") == "controlled"
+            and _known_false(report.get("borderline")) and report.get("start_posture") == "standing"
+            and _known_false(report.get("no_response"))
+            and report.get("critical") is not None):  # stillness flag unknown: never benign
         return "check"
     return "urgent"
+
+
+def critical_basis(report: dict) -> str | None:
+    """Why a fall is critical: "stillness" (lay still long enough), "kinetics"
+    (only through the collapse / chest pattern rules) or None (not critical)."""
+    if report.get("status") == "recovered":
+        return None
+    if _stillness_critical(report):
+        return "stillness"
+    if priority_of(report) == "critical":
+        return "kinetics"
+    return None
 
 
 def highest_priority(priorities) -> str | None:
@@ -1016,7 +1056,8 @@ class PostFallWatch:
                  "critical_at", "moved_after_critical", "standing_since", "recovered_at",
                  "fall_hip_y", "scale", "move_start_t", "move_run_s", "bystanders", "helpers", "helped_at",
                  "nearby_since", "ever_nearby", "descent", "type_final", "pattern",
-                 "scale_reliable", "bystander_debug", "announced")
+                 "scale_reliable", "bystander_debug", "announced",
+                 "_priority_held", "_downgrade_since", "_last_seen_t", "_not_fallen_since")
 
     def __init__(self, t: float, history: PoseHistory):
         self.confirmed_at = self.last_t = t
@@ -1046,6 +1087,10 @@ class PostFallWatch:
         self.descent = descent_analysis(history)  # sudden / gradual, measured at confirmation
         self.pattern = fall_pattern(history, self.descent)  # collapse / slip / trip (sudden falls)
         self.type_final = False                   # re-measured for TYPE_SETTLE_S, then fixed
+        self._priority_held = None                # priority shown (downgrades wait PRIORITY_DWELL_S)
+        self._downgrade_since = None              # when the raw priority first fell below it
+        self._last_seen_t = t                     # last frame the person was seen (posture now)
+        self._not_fallen_since = None             # start of the current run of non-fallen frames
 
     def update(self, t: float, history: PoseHistory, seen: bool) -> None:
         dt = min(max(t - self.last_t, 0.0), MOVE_MAX_GAP_S)
@@ -1059,6 +1104,11 @@ class PostFallWatch:
         latest = history.latest
         if not seen or latest is None or latest.t != t or self.recovered_at is not None:
             return
+        self._last_seen_t = t
+        if latest.state == "fallen":
+            self._not_fallen_since = None
+        elif self._not_fallen_since is None:
+            self._not_fallen_since = t
         if latest.state == "standing" and self._hips_risen(latest):
             self.standing_since = self.standing_since if self.standing_since is not None else t
             if t - self.standing_since >= RECOVER_S:
@@ -1080,13 +1130,13 @@ class PostFallWatch:
         if sustained:
             self.moved = True
             self.last_move_t = t
-            if self.critical_at is not None:
-                self.moved_after_critical = True
         core_shift = movement["core_shift"]
         purposeful = sustained and (self.move_run_s >= PURPOSEFUL_MOVE_S
                                     or (core_shift is not None and core_shift >= PURPOSEFUL_CORE_SHIFT))
         if purposeful:
             self.still_s = 0.0  # honest: seconds since the last purposeful movement
+            if self.critical_at is not None:
+                self.moved_after_critical = True  # same movement that resets still time
             return
         self.still_s += dt
         self.longest_still_s = max(self.longest_still_s, self.still_s)
@@ -1220,8 +1270,37 @@ class PostFallWatch:
             **self.pattern,
             **self.bystander_report(t),
         }
-        report["priority"] = priority_of(report)
+        report["critical_basis"] = critical_basis(report)
+        report["posture_now"] = self.posture_now(t)
+        report["priority"] = self.held_priority(t, priority_of(report))
         return report
+
+    def held_priority(self, t: float, raw: str) -> str:
+        """Upgrades and "recovered" apply at once; a lower raw priority must hold
+        for PRIORITY_DWELL_S before the shown priority drops (no flicker). The
+        same time gives the same answer, so reporting twice changes nothing."""
+        held = self._priority_held
+        if held is None or raw == "recovered" or raw == held or held == "recovered" \
+                or PRIORITIES.index(raw) < PRIORITIES.index(held):
+            self._priority_held, self._downgrade_since = raw, None
+            return raw
+        if self._downgrade_since is None:
+            self._downgrade_since = t
+        if t - self._downgrade_since >= PRIORITY_DWELL_S:
+            self._priority_held, self._downgrade_since = raw, None
+            return raw
+        return held
+
+    def posture_now(self, t: float) -> str:
+        """'standing' (got up), 'unknown' (not seen for POSTURE_SEEN_S), 'sitting'
+        (seen not fallen for SIT_HOLD_S, not got up) or 'lying'."""
+        if self.recovered_at is not None:
+            return "standing"
+        if t - self._last_seen_t >= POSTURE_SEEN_S:
+            return "unknown"
+        if self._not_fallen_since is not None and self._last_seen_t - self._not_fallen_since >= SIT_HOLD_S:
+            return "sitting"
+        return "lying"
 
     def bystander_report(self, t: float) -> dict:
         current = self._current(t)

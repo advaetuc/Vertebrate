@@ -286,14 +286,40 @@ arm out ≥ 0.6 s before half-way down; `controlled` = started standing,
 part-way down; else `unclear`. `chest_s`, `sway`, `reaching`, `sat_first` and
 `smooth` are still reported.
 
-**Priority.** `priority_of(report)`, highest first:
+**Priority (Fall Engine v2 Phase 4).** `priority_of(report)` is pure (reads
+the dict only, no state, never changes it). First match wins:
 
 | Priority | When |
 |---|---|
-| `recovered` | Got up |
-| `critical` | Still ≥ 15 s (or critical earlier and not moving now); a collapse and not moving; hand to chest (even if moving) |
-| `check` | Controlled descent, not borderline |
-| `urgent` | Everything else: sudden, unsteady, unclear |
+| `recovered` | `status == "recovered"` (got up) |
+| `critical` | `status == "still"` (still ≥ 15 s), or `critical` earlier and not `moving` now; a `collapse` still ≥ `COLLAPSE_STILL_S` (4.0 s) and not moving; a `chest` still ≥ `CHEST_STILL_S` (8.0 s) and not moving |
+| `check` | Positive benign evidence only: `fall_type == "gradual"`, `pattern == "controlled"`, `borderline` known False, `start_posture == "standing"`, `no_response` known False and the `critical` flag known |
+| `urgent` | Everything else: trip, slip, unsteady, chest or collapse while moving or not yet still long enough, any unclear type or pattern, borderline, nobody responded, any unknown field |
+
+Blueprint §7.3 resolved: the unreachable `fall_type == "sudden"` clause of the
+chest rule is dropped (`chest` comes only from `gradual_pattern()`), and a
+chest fall is no longer Critical while the person moves. Unknown (`None`) for
+`borderline`, `no_response` or the `critical` flag never opens `check` (a
+plain `not` would read `None` as benign). `critical_basis(report)` (pure):
+`"stillness"` (status still, or the earlier critical flag while not moving),
+`"kinetics"` (critical only through the collapse / chest rules), else `None`.
+
+**Monotonic safety (tested exhaustively in `tests/test_triage_v2.py`).**
+Over every combination of fall type, pattern, start posture, borderline,
+status, still time, critical flag and nobody-responded, replacing one known
+field with `None` / `"unclear"` never turns `urgent` or `critical` into `check`
+or `recovered`, never lowers a stillness-based `critical` (when the field is
+not the stillness evidence itself), and lowers a pattern-driven `critical` only
+to `urgent`. States the watch cannot produce (`status == "still"` without the
+critical flag) are skipped.
+
+**Downgrade dwell.** `PostFallWatch.report()` applies `held_priority()`:
+upgrades and `recovered` apply at once; a lower raw priority must hold for
+`PRIORITY_DWELL_S` (1.5 s) without going back up before the reported
+`priority` drops (re-escalation restarts the wait). Reporting twice at the same
+time gives the same answer. `FallLog.priority_now()` adds no second dwell.
+`moved_after_critical` is now set only by the purposeful movement that also
+resets `still_s`, so a brief stir does not contradict a still-Critical person.
 
 `PRIORITY_STYLE` maps each to an emoji, word, Discord colour and window colour.
 
@@ -304,7 +330,11 @@ part-way down; else `unclear`. `chest_s`, `sway`, `reaching`, `sat_first` and
 `type_note`, `type_final`, `pattern`, `first_contact`, `direction`, `arms`,
 `chest_s`, `sway`, `reaching`, `sat_first`, `smooth`, `nearby`, `with_them`,
 `approaching`, `helpers`, `help_after_s`, `ever_nearby`, `no_response`,
-`priority`. Built fresh every call.
+`priority` (dwell-held), plus `start_posture`, `v_hip_peak`, `omega_peak`,
+`view_quality` (Phase 3) and `critical_basis`, `posture_now` (Phase 4).
+`posture_now`: `standing` iff got up (`recovered_at` set); `unknown` if not
+seen for `POSTURE_SEEN_S` (1.0 s); `sitting` if seen not fallen for the last
+`SIT_HOLD_S` (1.0 s) without getting up; else `lying`. Built fresh every call.
 
 **Labels and console.** Video labels (ASCII only — OpenCV's Hershey font):
 `#2 FALL CONFIRMED (slip) - moving`, `(sudden, pattern unclear)`,
@@ -747,11 +777,13 @@ Automated tests use `unittest` and need no camera:
 | `tests/test_stillness_v2.py` | 9 | Jittery still person (5 px at 40/80/160 px torsos) reaches critical; clean timing unchanged at 15/30 fps; jitter floor; 0.2 s twitch keeps counting; 1.2 s movement and a 0.35 core shift reset; moved after critical; low-confidence limb wobble ignored; report keys |
 | `tests/test_kinematics_v2.py` | 16 | `kinematics.py` units; 240-run synthetic matrix (collapse, slip, trip, sit-down, controlled × 0/45/90° × 15/30 fps × 8 seeds) with no confident wrong label; side-on slip 16/16; front-on trip never collapse; phone at chest is not `chest`, slumping is. Helper: `tests/synthetic_falls.py`. Takes about 1-2 minutes |
 | `tests/test_tracking_v2.py` | 12 | Transient detections never bystanders, 3-frame bystanders counted, tentative streaks; one ID through a 0.3 s fall with a 2-frame dropout at 15/30 fps; no swap 1.0-1.5 torso lengths apart; widened gate (one-to-one, size, standing excluded); keypoint confidence masking |
-| **Total** | **97** | |
+| `tests/test_triage_v2.py` | 19 | Phase 4 priority rules and constants; purity (deterministic, input unchanged); `critical_basis`; exhaustive monotonic safety property (over 50 000 field replacements); unknown flags never open Check; downgrade dwell (immediate upgrades and recovered, 1.5 s hold, reset on re-escalation, held in the live report); `posture_now` lying / sitting / unknown / standing; a 0.4 s stir after critical is not `moved_after_critical` |
+| **Total** | **116** | |
 
-The original 48 tests passed on macOS on 29 Nov 2026 using real PySide6. The 49
+The original 48 tests passed on macOS on 29 Nov 2026 using real PySide6. The 68
 Fall Engine v2 tests (`test_replay_harness.py`, `test_tracking_v2.py`,
-`test_stillness_v2.py`, `test_kinematics_v2.py`) have not yet been run with the project's macOS environment; they passed in a Linux
+`test_stillness_v2.py`, `test_kinematics_v2.py`, `test_triage_v2.py`) have not
+yet been run with the project's macOS environment; they passed in a Linux
 sandbox with a stand-in for PySide6, together with `test_fall_analysis.py` and
 `test_fall_log.py`.
 The Case Desk checks run offscreen with simulated signals and isolated log
@@ -827,7 +859,8 @@ or the fall log.
   the 240 runs). Thresholds are tuned on synthetic stick figures only.
 - **Hand to chest** now needs a lean or slowing walk with the hand held; a
   person who clutches their chest standing perfectly upright reads as another
-  gradual pattern (Urgent or Check), not Critical.
+  gradual pattern (Urgent or Check), not Critical. Since Phase 4 a chest or
+  collapse fall is Urgent until the person has lain still for 8 s / 4 s.
 - **2D only:** a front-on camera cannot tell forward from backward; depth is
   guessed from body size.
 - **Tracker ID changes** when people overlap or during fast falls the widened

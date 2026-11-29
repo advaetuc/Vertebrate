@@ -271,10 +271,14 @@ title and colour, and the fall log:
 
 | Priority | When |
 |---|---|
-| 🔴 Critical | No movement for 15 s, a collapse, or a hand to the chest before a gradual fall |
-| 🟠 Urgent | Sudden fall, unsteady before falling, or pattern unclear |
-| 🟡 Check | Slow, controlled descent |
+| 🔴 Critical | No movement for 15 s; a collapse with no movement for 4 s; a hand to the chest with no movement for 8 s |
+| 🟠 Urgent | Everything else: sudden fall, unsteady, collapse or hand to chest while moving, pattern or type unclear, nobody responded |
+| 🟡 Check | Only a clearly slow, controlled descent from standing (not borderline, someone nearby has not failed to respond) |
 | 🟢 Recovered | Got up |
+
+Anything uncertain counts as Urgent, never Check. When the priority goes
+down (for example the person moves again), the lower one must last 1.5 s
+before it is shown, so the banner does not flicker; going up is immediate.
 
 The first Discord alert waits up to 1.5 s after the fall is confirmed so it can
 say how the person fell, e.g. "🟠 URGENT — Sudden fall — Person #2", with
@@ -297,13 +301,13 @@ pattern is only named when its signs agree; conflicting signs give *unclear*.
 
 | Pattern | Typical signs | Priority | What it may mean |
 |---|---|---|---|
-| **Collapse** | Knees or head/shoulders first (or all together), straight down, no arm movement to break the fall | 🔴 Critical | Possible loss of consciousness (fainting, seizure or a heart problem) |
+| **Collapse** | Knees or head/shoulders first (or all together), straight down, no arm movement to break the fall | 🔴 Critical after 4 s without moving (🟠 Urgent before) | Possible loss of consciousness (fainting, seizure or a heart problem) |
 | **Possible slip** | Fell backwards, or hips first with the feet sliding | 🟠 Urgent | Fell backwards or onto the hips |
 | **Possible trip** | Fell forwards with the hands first or arms out, feet not sliding | 🟠 Urgent | Fell forwards and tried to break the fall |
 | **Unclear** | Anything else | 🟠 Urgent | — |
 
-A collapse is Critical from the start (it drops to Urgent if the person
-moves). The Discord alert's title names the pattern ("🔴 CRITICAL — Collapse —
+A collapse is Urgent at first and becomes Critical once the person has not
+moved for 4 s (it drops back to Urgent if they move). The Discord alert's title names the pattern ("🔴 CRITICAL — Collapse —
 Person #2") and adds *What it may mean* and *Signs* fields; the video label
 shows `(collapse)`, `(slip)` or `(trip)`; the fall log records the pattern
 and the signs. These are patterns seen by a camera, **not a medical
@@ -316,7 +320,7 @@ started going down and at the descent itself:
 
 | Pattern | Typical signs | Priority | What it may mean |
 |---|---|---|---|
-| **Hand to chest** | A hand held at the chest for 1.2 s or more while leaning, or while a walk slows into the fall | 🔴 Critical | Possible chest pain or breathing trouble |
+| **Hand to chest** | A hand held at the chest for 1.2 s or more while leaning, or while a walk slows into the fall | 🔴 Critical after 8 s without moving (🟠 Urgent before) | Possible chest pain or breathing trouble |
 | **Unsteady before falling** | Swaying side to side, or arms out as if reaching for support | 🟠 Urgent | Possible dizziness, weakness, or low blood pressure or sugar |
 | **Slow, controlled descent** | Started standing, slow hips and a slow tilt, or sitting down first | 🟡 Check | May have sat or lain down on purpose, or felt faint |
 | **Unclear** | Anything else | 🟠 Urgent | — |
@@ -387,8 +391,9 @@ reading?** for the signs behind the estimate. After an event ends, the
   `[analysis] #1: sudden (0.52 s), pattern slip [...]; priority urgent; body
   scale 91 px (standing frames); others: #2 3.1 torso lengths away (nearby)`.
   Send this line when reporting a wrong label.
-- **Automated tests** (81 tests, including offscreen Qt GUI tests; the 33
-  replay, tracking and stillness tests are new and not yet run on macOS), from the project
+- **Automated tests** (116 tests, including offscreen Qt GUI tests; the 68
+  Fall Engine v2 replay, tracking, stillness, kinematics and triage tests are
+  new and not yet run on macOS), from the project
   folder:
   `.venv/bin/python -m unittest discover -s tests -v` on macOS, or
   `.venv\Scripts\python.exe -m unittest discover -s tests -v` on Windows.
