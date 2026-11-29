@@ -40,7 +40,8 @@ the only optional network use is a text alert to caregivers on Discord.
 - `app_modules/caregivers.py` — optional Discord caregiver alerts: sender, message format and setup window.
 - `app_modules/tracking.py` — per-person tracking (`PersonTracker`): IDs and each person's 5-frame fall check.
 - `app_modules/fallanalysis.py` — fall analysis: each person's last 8 s of keypoints (`PoseHistory`, measured in torso lengths so near and far people compare) and the detector's real frame rate (`FrameRateMeter`), movement after a fall, people around, sudden vs gradual and the priority of each fall.
-- `app_modules/falllogdialog.py` and the UI component modules (`videoview.py`, `urgencymeter.py`, `stattile.py`, `logomark.py`) — focused behavior and widgets.
+- `app_modules/casepanel.py` and `urgencymeter.py` — the Cases sidebar, case rows, stillness gauge, and spine and priority meters.
+- `app_modules/falllogdialog.py`, `videoview.py`, `stattile.py`, and `logomark.py` — other UI widgets.
 - `app_modules/common.py` — shared Qt imports, posture rules, video labels, and the Case Desk palette, focus styles, priority glyphs, and estimate labels.
 - `app_modules/motion.py` — banner and reticle transition durations and the saved reduced-motion preference.
 - `tests/` — automated tests (no camera needed); see *Testing the fall analysis*.
@@ -319,15 +320,13 @@ measured in torso lengths (shoulders to hips), so a movement means the same
 whether the person is near or far from the camera. The fall analysis above
 (movement after a fall, people nearby, sudden vs gradual, patterns) is built on it.
 
-### Urgency meter
+### Cases sidebar
 
-The sidebar's **Urgency** card shows how urgent the ongoing fall is: three
-segments — Check, Urgent, Critical — filled in the same colour as the banner
-and the Discord alerts, with who it is and why (e.g. `CRITICAL · #2` / "No
-movement for 18 s", `URGENT · #1` / "Possible slip: fell backwards or onto the
-hips"). It turns green when the person gets up. Before a fall is confirmed it
-reads "Possible fall · #2 · 3 of 5 frames", so the five-frame confirmation is
-still visible.
+The **Cases** card shows the leading person's five-frame streak, then a
+Check, Urgent, or Critical ladder once a fall is confirmed. Each case shows
+the posture estimate, time down, stillness, and nearby help. Open **Why this
+reading?** for the signs behind the estimate. After an event ends, the
+**Last event** line opens the Fall log.
 
 ### Testing the fall analysis
 

@@ -15,15 +15,16 @@ for users: [`README.md`](README.md).
 | Fall confirmation (5 frames, same person), close-range guard, tracking | Working on a real camera (7 falls logged on 25 Nov at 15 fps, MacBook Air) |
 | Location watermark, fall log, emergency alarm, Discord alerts (fixed channel) | Working |
 | Fall analysis: movement after a fall, people around, sudden vs gradual, patterns, priority | Built; reaches the window since 25 Nov; needs a camera retest |
-| Urgency meter, Clear log | Built 25 Nov; needs a look on a real screen |
+| Clear log | Built 25 Nov; needs a look on a real screen |
+| Case Desk Phase 3 | Spine, priority ladder, per-person case rows and Fall log link verified offscreen |
 | Case Desk Phase 2 | State-reactive reticle, high-contrast watermark and fixed-height banner verified offscreen |
-| Automated tests (`tests/`, 23 tests) | All 23 passed on macOS with real PySide6 |
+| Automated tests (`tests/`, 29 tests) | All 29 passed on macOS with real PySide6 |
 
 ## Do these first
 
 1. Camera retest: person A stands fully in view, then falls (onto a mat); person
    B stands about two body lengths away. Check A's label
-   (`FALL CONFIRMED (<pattern>)`), B's label (`- near #<A>`), the Urgency card,
+   (`FALL CONFIRMED (<pattern>)`), B's label (`- near #<A>`), the Cases card,
    the banner, the Fall log row (Priority, Type, After the fall, Help) and the
    Discord message. Keep the terminal's `[analysis] #…` line.
 2. Check whether GitHub has the latest `main` commits and push if needed.
@@ -32,6 +33,7 @@ for users: [`README.md`](README.md).
 
 | When | Change |
 |---|---|
+| 29 Nov | Added the Cases sidebar with the spine and priority ladder, per-person disclosures, and the last-event link. |
 | 29 Nov | Added the Case Desk reticle, watermark scrim and fixed-height banner. The status clock now refreshes the countdown. |
 | 29 Nov | Added the Case Desk visual foundation and tests for GUI metadata and motion. |
 | 29 Nov | Reconciled the workspace and testing docs and added root agent instructions. |

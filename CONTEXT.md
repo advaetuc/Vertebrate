@@ -263,7 +263,7 @@ event and returns one-shot changes: `critical`, `moving_again`, `helper`,
 `no_response`. The first Discord alert of a fall waits in `_start_pending` until
 everyone's type is final or 1.5 s has passed; any other message flushes it
 first. `FallLog.priority_now()` drives the banner colour and title, and the
-Urgency meter. A fall ends "Got up" when someone in it recovered and nobody is
+Cases priority ladder. A fall ends "Got up" when someone in it recovered and nobody is
 lying still.
 
 ### Data architecture and state
@@ -340,12 +340,12 @@ and one-shot transitions from `MotionController`. The controller stores
   full priority or alarm frame with a badge during an alert. The banner
   shows the priority, time down and alarm countdown during a fall. A steady
   red **Local alarm** banner and **Silence alarm** button accompany the siren.
-- **Sidebar (scrolls on small windows):** Status card; **Urgency** card
-  (`UrgencyMeter`: Check / Urgent / Critical segments in the priority colour,
-  green when recovered, with who and why from `refresh_urgency()`; before
-  confirmation "Possible fall · #2 · 3 of 5 frames"); Live stats (people in
-  view, detector frames per second, falls today, alarm countdown); Location;
-  Emergency alarm setting; Caregiver alerts card.
+- **Sidebar (scrolls on small windows):** Status and **Cases**, followed by
+  live stats, Location, the emergency alarm setting, and Caregiver alerts.
+  `CasePanel` displays the leading person's streak, then the event priority
+  ladder and per-person reports sorted by priority and ID. Rows preserve
+  their disclosure state as reports change. The last-event link opens the
+  Fall log while idle or monitoring between events.
 
 `MainWindow.set_state()` drives the window from one state: idle, starting,
 monitoring, fall, alarm, stopping, error. The one-second clock refreshes
@@ -469,7 +469,8 @@ Vertebrate/
 │   ├── caregivers.py              # Discord notifier and setup dialog
 │   ├── locationfeed.py            # GPS receiver / OS location
 │   ├── alarmsound.py              # Siren
-│   ├── urgencymeter.py            # Urgency meter widget
+│   ├── casepanel.py               # Case reports, stillness gauge and last-event link
+│   ├── urgencymeter.py            # Five-vertebra spine and three-rung priority ladder
 │   └── videoview.py, stattile.py, logomark.py   # Widgets
 ├── tests/                         # unittest: frame signal, fall analysis, fall log
 ├── README.md                      # Setup and features for users
@@ -606,15 +607,16 @@ Automated tests use `unittest` and need no camera:
 | `tests/test_fall_log.py` | 3 | Clear log keeps a byte-identical backup; a fall in progress survives; nothing to clear |
 | `tests/test_ui_foundation.py` | 6 | GUI metadata coverage, motion settings, instant updates and keyed interruption |
 | `tests/test_ui_phase2.py` | 7 | Offscreen banner, frame updates, reticle transitions and watermark |
-| **Total** | **23** | |
+| `tests/test_ui_phase3.py` | 6 | Offscreen spine and ladder, stillness, case updates and Fall log link |
+| **Total** | **29** | |
 
-All 23 tests passed on macOS on 29 Nov 2026 using
+All 29 tests passed on macOS on 29 Nov 2026 using
 `.venv/bin/python -m unittest discover -s tests -v`, including the frame signal
 tests with real PySide6.
 Add focused tests for every change to posture rules, tracking, analysis or the
 fall log. Then test with a real webcam: one person stands and falls while a
 second stands nearby; check the video labels, the `[analysis]` line, the
-Urgency card, the banner, the fall log row and the Discord message. Mock and
+Cases card, the banner, the fall log row and the Discord message. Mock and
 synthetic results are not physical-camera verification; never present them as
 accuracy figures.
 

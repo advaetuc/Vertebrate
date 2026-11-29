@@ -511,11 +511,14 @@ QLabel#muted {{ color: {MUTED}; }}
 QLabel#caption {{ color: {TEXT_SUBTLE}; }}
 QLabel#chip {{ color: {MUTED}; background: {SURFACE_RAISED}; border: 1px solid {BORDER_SUBTLE};
               border-radius: 12px; padding: 5px 12px; }}
+QLabel#caseBadge {{ background: {BG}; border: 1px solid {BORDER_SUBTLE};
+                   border-radius: 5px; padding: 3px 6px; }}
 QLabel#dialogTitle {{ font-size: 22px; font-weight: 600; }}
 QLabel#subtitle {{ color: {MUTED}; }}
 QFrame#header {{ border: none; border-bottom: 1px solid {BORDER_SUBTLE}; }}
 QFrame#card {{ background: {SURFACE}; border: 1px solid {BORDER_SUBTLE}; border-radius: 12px; }}
 QFrame#tile {{ background: {SURFACE_2}; border: 1px solid {BORDER_SUBTLE}; border-radius: 12px; }}
+QFrame#caseRow {{ background: {SURFACE_2}; border: 1px solid {BORDER_SUBTLE}; border-radius: 8px; }}
 
 QPushButton, QSpinBox, QLineEdit, QComboBox, QCheckBox {{
     color: {TEXT}; border: 1px solid {BORDER_STRONG}; border-radius: 8px; min-height: 34px; }}
@@ -528,6 +531,10 @@ QPushButton#primary:pressed {{ background: #20BBA9; }}
 QPushButton#ghost {{ background: transparent; }}
 QPushButton#ghost:hover {{ background: {SURFACE_RAISED}; }}
 QPushButton#ghost:pressed {{ background: {SURFACE_2}; }}
+QPushButton#caseLink {{ color: {MUTED}; background: transparent; text-align: left; padding: 0 5px; }}
+QPushButton#caseLink:!focus {{ border-color: transparent; }}
+QPushButton#caseLink:hover {{ color: {TEXT}; background: {SURFACE_RAISED}; }}
+QPushButton#caseLink:pressed {{ background: {SURFACE_2}; }}
 QPushButton#step {{ padding: 0px; min-width: 34px; max-width: 34px; min-height: 34px; max-height: 34px;
                    font-size: 18px; }}
 QPushButton#silence {{ color: {DANGER_DEEP}; background: #FFFFFF; font-weight: 800; }}

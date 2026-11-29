@@ -7,6 +7,7 @@ from .camerathread import CameraThread
 from .caregivers import (
     CaregiverDialog, DiscordNotifier, caregiver_config_problem, caregiver_embed,
 )
+from .casepanel import CasePanel
 from .fallanalysis import (HISTORY_SECONDS, PATTERN_TEXT, PRIORITY_STYLE, TYPE_SETTLE_S, fall_type_text,
                            pattern_detail)
 from .falllog import FallLog
@@ -15,7 +16,6 @@ from .locationfeed import LocationFeed
 from .logomark import LogoMark
 from .motion import BASE, MotionController
 from .stattile import StatTile
-from .urgencymeter import UrgencyMeter
 from .videoview import VideoView
 
 
@@ -274,22 +274,9 @@ class MainWindow(QMainWindow):
         status.addWidget(self.status_detail)
         column.addWidget(self.status_card)
 
-        card, layout = self._card("Urgency")
-        self.meter = UrgencyMeter()
-        layout.addWidget(self.meter)
-        scale = QHBoxLayout()
-        scale.setContentsMargins(0, 0, 0, 0)
-        for word, align in (("Check", Qt.AlignmentFlag.AlignLeft), ("Urgent", Qt.AlignmentFlag.AlignHCenter),
-                            ("Critical", Qt.AlignmentFlag.AlignRight)):
-            label = make_label(word, 11, obj="muted")
-            label.setAlignment(align)
-            scale.addWidget(label, 1)
-        layout.addLayout(scale)
-        self.urgency_label = make_label("—", 13, QFont.Weight.DemiBold, mono=True)
-        layout.addWidget(self.urgency_label)
-        self.urgency_reason = make_label("Starts with monitoring.", 12, obj="muted", wrap=True)
-        layout.addWidget(self.urgency_reason)
-        column.addWidget(card)
+        self.case_panel = CasePanel(self.motion)
+        self.case_panel.open_log_requested.connect(self.open_log)
+        column.addWidget(self.case_panel)
 
         card, layout = self._card("Live stats")
         grid = QGridLayout()
@@ -558,52 +545,15 @@ class MainWindow(QMainWindow):
             self.stat_alarm.set(f"{self._alarm_remaining()} s", WARN)
         else:
             self.stat_alarm.set(f"{delay} s")
-        self.refresh_urgency(running)
+        self._refresh_cases()
 
-    def refresh_urgency(self, running: bool) -> None:
-        """Urgency card: the ongoing fall's priority and why; before a fall is
-        confirmed, how close the leading person is to confirmation."""
+    def _refresh_cases(self) -> None:
         current = self.fall_log.current
-        if current is None:
-            self.meter.set_priority(None)
-            if not running:
-                text, reason, tone = "—", "Starts with monitoring.", None
-            elif self._evidence:
-                who = f" · #{self._leader_id}" if self._leader_id else ""
-                text = f"Possible fall{who} · {self._evidence} of {CONSECUTIVE_FRAMES} frames"
-                reason, tone = f"A fall is confirmed after {CONSECUTIVE_FRAMES} frames in a row of the same person.", AMBER
-            else:
-                text, reason, tone = "All clear", "No fall in progress.", OK
-        else:
-            priority = self.fall_log.priority_now()
-            self.meter.set_priority(priority)
-            word, tone = PRIORITY_STYLE[priority][1], PRIORITY_STYLE[priority][3]
-            who = ", ".join(f"#{i}" for i in sorted(current["people"]))
-            text = f"{word} · {who}" if who else word
-            reason = self._urgency_reason(priority)
-        self.urgency_label.setText(text)
-        set_label_color(self.urgency_label, tone or TEXT)
-        self.urgency_reason.setText(reason)
-
-    def _urgency_reason(self, priority: str) -> str:
-        """Why the ongoing fall has its priority, in a few words."""
-        report = self._first_report()
-        still = self.fall_log.still_people()
-        if priority == "recovered" or report.get("status") == "recovered":
-            return "Got up."
-        if still:
-            seconds = max((self._aftermath.get(pid, {}).get("still_s", 0) for pid in still), default=0)
-            return f"No movement for {format_duration(seconds)}."
-        if report.get("pattern") in PATTERN_TEXT:
-            label, meaning = PATTERN_TEXT[report["pattern"]]
-            return f"{label}: {meaning}."
-        if not report:
-            return "Fall confirmed."
-        if not report.get("type_final"):
-            return "Fall confirmed. Measuring how they fell…"
-        if report.get("fall_type") in ("sudden", "gradual"):
-            return fall_type_text(report) + "."
-        return "Fall type unclear: " + (report.get("type_note") or "not measured") + "."
+        self.case_panel.update_cases(
+            state=self._state, reports=self._aftermath, current=current,
+            priority=self.fall_log.priority_now() if current is not None else None,
+            last_finished=self.fall_log.last_finished, streak=self._evidence, leader_id=self._leader_id,
+        )
 
     def refresh_location(self) -> None:
         fix = self.location.current_fix()
@@ -639,7 +589,6 @@ class MainWindow(QMainWindow):
         self._start_pending = None
         self._aftermath = {}
         self._evidence = 0
-        self.meter.set_priority(None)
         self.start_button.setEnabled(False)
         self.stop_button.setEnabled(True)
         self.video.show_message("Starting camera…", "Loading the pose model. This takes a few seconds.")
@@ -712,11 +661,13 @@ class MainWindow(QMainWindow):
                 self.set_state(state)
             elif state == "monitoring":
                 self.refresh_live_text()  # people count / stats
-            elif state == "fall":
-                priority = self.fall_log.priority_now()
-                if self.banner.appearance != (state, priority):
-                    self._refresh_reticle(priority)
-                    self._refresh_banner(priority)
+            else:
+                if state == "fall":
+                    priority = self.fall_log.priority_now()
+                    if self.banner.appearance != (state, priority):
+                        self._refresh_reticle(priority)
+                        self._refresh_banner(priority)
+                self._refresh_cases()
         finally:
             if worker is not None:
                 worker.frame_consumed()
@@ -758,7 +709,6 @@ class MainWindow(QMainWindow):
         self._frame_times.clear()
         self._detect_fps = None
         self._evidence = 0
-        self.meter.set_priority(None)
         self.start_button.setEnabled(True)
         self.stop_button.setEnabled(False)
         if self._error:
