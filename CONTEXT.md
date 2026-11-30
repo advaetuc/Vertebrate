@@ -579,7 +579,13 @@ writes MJPEG segments to `runtime/cache/recordings/segments/`.
   has ended (nobody confirmed for `FALL_END_GRACE_S` = 2 s, = `END_GRACE_S`)
   and the interval has passed, or after `RECORD_MAX_S` = 600 s. Stopping the
   camera keeps a recording with a fall and deletes one without.
-- A kept recording is compressed on a compressor thread by `compress_clip()`
+- Only the window from `CLIP_BEFORE_S` = 5 s before the fall (its first
+  confirmation in the recording) to `CLIP_AFTER_S` = 10 s after it is used:
+  `_end()` stores it as `window` (seconds into the segment, plus the seconds
+  needed from the previous segment), and the rest of the recording is deleted.
+  The clip is shorter when the recording started less than 5 s before the fall
+  (camera just started) or stopped less than 10 s after it.
+- That window is compressed on a compressor thread by `compress_clip()`
   into `runtime/cache/recordings/clips/fall-<time>.mp4`: OpenCV's writer with
   the system's H.264 encoder (AVFoundation `avc1` on macOS, Media Foundation
   `H264` on Windows; FFmpeg `mp4v` as a last resort, which Discord may only
@@ -871,12 +877,12 @@ Automated tests use `unittest` and need no camera:
 | `tests/test_stillness_v2.py` | 9 | Jittery still person (5 px at 40/80/160 px torsos) reaches critical; clean timing unchanged at 15/30 fps; jitter floor; 0.2 s twitch keeps counting; 1.2 s movement and a 0.35 core shift reset; moved after critical; low-confidence limb wobble ignored; report keys |
 | `tests/test_kinematics_v2.py` | 16 | `kinematics.py` units; 240-run synthetic matrix (collapse, slip, trip, sit-down, controlled × 0/45/90° × 15/30 fps × 8 seeds) with no confident wrong label; side-on slip 16/16; front-on trip never collapse; phone at chest is not `chest`, slumping is. Helper: `tests/synthetic_falls.py`. Takes about 1-2 minutes |
 | `tests/test_tracking_v2.py` | 12 | Transient detections never bystanders, 3-frame bystanders counted, tentative streaks; one ID through a 0.3 s fall with a 2-frame dropout at 15/30 fps; no swap 1.0-1.5 torso lengths apart; widened gate (one-to-one, size, standing excluded); keypoint confidence masking |
-| `tests/test_fall_video.py` | 15 | Segments without a fall deleted; recording extended until the fall ends, with 5 s pre-roll; one recording for a long fall; camera stop keeps a fall; real-time pace at 5 fps; compression under the target by scaling then cutting; keep-last-seconds sources; cache size and clearing that keeps busy files; `ClipMatcher`; Discord multipart body; video embed; grace = `END_GRACE_S` |
+| `tests/test_fall_video.py` | 17 | Segments without a fall deleted; recording extended until the fall ends but the clip only 5 s before to 10 s after the fall (with pre-roll from the previous segment, late in a segment, and for a long fall); camera stop keeps a fall; real-time pace at 5 fps; cutting a window from a source; compression under the target by scaling then cutting; keep-last-seconds sources; cache size and clearing that keeps busy files; `ClipMatcher`; Discord multipart body; video embed; grace = `END_GRACE_S` |
 | `tests/test_partial_view.py` | 9 | Partly visible fall (ankles, legs, legs+hips or head+shoulders hidden; whole-body / visible-joints / both boxes in irregular runs; 16 runs): one ID, one person-fall, one fall log event, alert never drops; same-person duplicates merged, two people behind each other not; joint matching when the box gates fail; unjudged posture keeps the streak, upright with hidden legs still resets, `posture_now` stays lying; `annotate()` counts one person |
 | `tests/test_notify_policy.py` | 19 | Phase 5 planner (pure, injected clock): one send per person-fall in every scenario; end outcomes (standing Recovered, sitting / lying / unknown Check, stored posture after the watch expires); Urgent at the siren and at the 30 s cap; Urgent ending early; kinetic Critical after 10 s with cancel, restart and `critical_basis` None during the dwell; stillness Critical at once; Check promoted at the siren; camera stop; two people; never Recovered on unknown |
 | `tests/test_notify_window.py` | 1 | Offscreen `MainWindow` with a stub notifier: fall confirmation sends nothing; stopping the camera sends one Urgent "outcome unknown" |
 | `tests/test_triage_v2.py` | 19 | Phase 4 priority rules and constants; purity (deterministic, input unchanged); `critical_basis`; exhaustive monotonic safety property (over 50 000 field replacements); unknown flags never open Check; downgrade dwell (immediate upgrades and recovered, 1.5 s hold, reset on re-escalation, held in the live report); `posture_now` lying / sitting / unknown / standing; a 0.4 s stir after critical is not `moved_after_critical` |
-| **Total** | **160** | |
+| **Total** | **162** | |
 
 The original 48 tests passed on macOS on 29 Nov 2026 using real PySide6. The 97
 Fall Engine v2 and partial-view tests (`test_replay_harness.py`,

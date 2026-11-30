@@ -1176,7 +1176,7 @@ class MainWindow(QMainWindow):
         kind, embed, ping = item
         if clip_path is not None:
             embed = dict(embed, fields=list(embed.get("fields", []))[:9]
-                         + [{"name": "Video", "value": "Attached: from before the fall until it ended",
+                         + [{"name": "Video", "value": "Attached: 5 s before the fall to 10 s after it",
                              "inline": False}])
             self._sending_clips.add(clip_path)
         if self.notifier.send(kind, embed, ping, file_path=clip_path):

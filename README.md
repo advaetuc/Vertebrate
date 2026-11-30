@@ -203,10 +203,11 @@ this device; to also reach people elsewhere, set up caregiver alerts.
 While monitoring, Vertebrate records the camera in segments (30 s by default;
 **Fall video** card in the sidebar). A segment in which nobody fell is deleted
 as soon as it ends. If a fall is confirmed, the recording does not stop at the
-end of the segment: it goes on until the fall is over, starting a few seconds
-before the fall. It is then compressed on this computer into an MP4 of at most
-8 MB (Discord's limit without Nitro is 10 MB) and sent to the caregivers'
-Discord channel:
+end of the segment: it goes on until the fall is over. Only the part from
+**5 seconds before the fall to 10 seconds after it** (about 15 s) is then cut
+out, compressed on this computer into an MP4 (well under Discord's 10 MB limit
+without Nitro) and sent to the caregivers' Discord channel; the rest of the
+recording is deleted:
 
 - Urgent and Critical alerts are never delayed for the video: they go out as
   before, and the video follows as its own "🎥 Fall video" message once the

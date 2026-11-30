@@ -10,8 +10,10 @@ writer thread, so detection never waits on the disk) into segments of
 - a fall confirmed during a segment -> recording does not stop at the
   interval: it goes on until the fall has ended (no confirmed person for
   FALL_END_GRACE_S, as the fall log) and the interval has passed, at most
-  RECORD_MAX_S. The recording is then compressed locally to an H.264 MP4 that
-  fits Discord's upload limit (VIDEO_TARGET_BYTES) and handed to `on_clip`.
+  RECORD_MAX_S. Only the window from CLIP_BEFORE_S before the fall (its
+  confirmation) to CLIP_AFTER_S after it is then compressed locally to an
+  H.264 MP4 that fits Discord's upload limit (VIDEO_TARGET_BYTES) and handed
+  to `on_clip`; the rest of the recording is deleted.
 
 Compression uses OpenCV's video writer with the operating system's encoder
 (AVFoundation on macOS, Media Foundation on Windows), so nothing is
@@ -39,7 +41,9 @@ RECORD_INTERVAL_S = 30.0       # default length of a recording segment
 RECORD_INTERVAL_RANGE = (10, 300)
 RECORD_FPS = 10.0              # frames per second written (the camera runs at about 15)
 RECORD_WIDTH = 640             # frames are scaled down to this width before writing
-PREROLL_S = 5.0                # seconds kept from before a fall that starts a segment
+CLIP_BEFORE_S = 5.0            # the clip starts this long before the fall is confirmed...
+CLIP_AFTER_S = 10.0            # ...and ends this long after it (the rest is not sent)
+PREROLL_S = CLIP_BEFORE_S      # seconds of the previous segment kept for a fall early in the next
 FALL_END_GRACE_S = 2.0         # a fall has ended after this long with nobody confirmed (= END_GRACE_S)
 RECORD_MAX_S = 600.0           # a recording is cut after this long even if the fall goes on
 WRITE_QUEUE = 64               # frames waiting for the writer; more are dropped, never waited for
@@ -75,14 +79,21 @@ def _even(value: float) -> int:
 
 
 def _source_frames(sources):
-    """Frames of (path, keep_last_s) sources in order; keep_last_s None = all."""
-    for path, keep_last_s in sources:
+    """Frames of the sources in order. A source is (path, keep_last_s) or
+    (path, keep_last_s, start_s, end_s): keep_last_s keeps only the last seconds
+    of the file; start_s / end_s (seconds from its start) cut it; None = no limit."""
+    for source in sources:
+        path, keep_last_s = source[0], source[1]
+        start_s, end_s = (source[2], source[3]) if len(source) > 2 else (None, None)
         capture = cv2.VideoCapture(str(path))
         try:
             total = int(capture.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
             skip = max(0, total - int(round(keep_last_s * RECORD_FPS))) if keep_last_s is not None else 0
+            if start_s is not None:
+                skip = max(skip, int(round(start_s * RECORD_FPS)))
+            stop = int(round(end_s * RECORD_FPS)) if end_s is not None else None
             index = 0
-            while True:
+            while stop is None or index < stop:
                 ok, frame = capture.read()
                 if not ok or frame is None:
                     break
@@ -125,7 +136,7 @@ def _encode(sources, out: Path, width: int, fps: float, max_frames: int | None =
 
 
 def compress_clip(sources, out: Path, target_bytes: int = VIDEO_TARGET_BYTES) -> dict:
-    """Compress MJPEG `sources` [(path, keep_last_s or None), ...] into one MP4
+    """Compress MJPEG `sources` (see _source_frames) into one MP4
     at `out` no larger than `target_bytes`. Tries COMPRESS_STEPS in order, then
     cuts the end (the start of the fall matters most). Returns
     {"path", "bytes", "codec", "h264", "width", "fps", "seconds", "trimmed"}."""
@@ -188,14 +199,15 @@ def clear_cache(directory: Path = RECORDINGS_DIR, keep=()) -> tuple[int, int]:
 
 
 class _Segment:
-    __slots__ = ("path", "start_t", "start_wall", "next_slot", "fall", "first_fall_wall", "preroll",
-                 "writer", "size")
+    __slots__ = ("path", "start_t", "start_wall", "next_slot", "fall", "first_fall_wall", "first_fall_t",
+                 "preroll", "writer", "size")
 
     def __init__(self, path: Path, start_t: float, start_wall: datetime):
         self.path, self.start_t, self.start_wall = path, start_t, start_wall
         self.next_slot = 0
         self.fall = False
         self.first_fall_wall: datetime | None = None
+        self.first_fall_t: float | None = None  # monotonic time the fall was first confirmed
         self.preroll: _Segment | None = None  # the segment before, when the fall came early
         self.writer = None  # opened by the writer thread
         self.size: tuple[int, int] | None = None
@@ -242,6 +254,7 @@ class FallRecorder:
             if not segment.fall:
                 segment.fall = True
                 segment.first_fall_wall = wall or datetime.now()
+                segment.first_fall_t = t
                 if self._previous is not None and t - segment.start_t < PREROLL_S:
                     segment.preroll, self._previous = self._previous, None
         fall_active = self._last_alert_t is not None and t - self._last_alert_t < FALL_END_GRACE_S
@@ -306,8 +319,14 @@ class FallRecorder:
         self._segment = None
         self._jobs.put(("release", segment, None))
         if keep:
-            started = segment.start_wall - timedelta(seconds=PREROLL_S) if segment.preroll else segment.start_wall
-            info = {"started": started, "fall_at": segment.first_fall_wall, "ended": wall or datetime.now()}
+            # Only CLIP_BEFORE_S before to CLIP_AFTER_S after the fall goes into the clip.
+            offset = (segment.first_fall_t or segment.start_t) - segment.start_t  # fall, s into the segment
+            fall_at = segment.first_fall_wall or segment.start_wall
+            before = min(CLIP_BEFORE_S, offset + (PREROLL_S if segment.preroll else 0.0))
+            info = {"started": fall_at - timedelta(seconds=before), "fall_at": segment.first_fall_wall,
+                    "ended": min(wall or datetime.now(), fall_at + timedelta(seconds=CLIP_AFTER_S)),
+                    "window": (max(0.0, offset - CLIP_BEFORE_S), offset + CLIP_AFTER_S,
+                               max(0.0, CLIP_BEFORE_S - offset))}
             self._jobs.put(("compress", segment, info))
             if self._previous is not None:
                 self._delete(self._previous)
@@ -363,7 +382,13 @@ class FallRecorder:
     def _compress_loop(self) -> None:
         while True:
             segment, info = self._compress_jobs.get()
-            sources = ([(segment.preroll.path, PREROLL_S)] if segment.preroll is not None else []) + [(segment.path, None)]
+            start_s, end_s, from_previous = info.pop("window")
+            sources: list[tuple] = [(segment.path, None, start_s, end_s)]
+            if segment.preroll is not None:  # the fall came early: the end of the segment before
+                if from_previous > 0:
+                    sources.insert(0, (segment.preroll.path, from_previous))
+                else:
+                    Path(segment.preroll.path).unlink(missing_ok=True)
             stamp = info["fall_at"] or info["started"]
             out = self.directory / "clips" / f"fall-{stamp:%Y%m%d-%H%M%S}-{uuid.uuid4().hex[:6]}.mp4"
             with self._lock:
@@ -371,10 +396,10 @@ class FallRecorder:
             started = time.monotonic()
             try:
                 out.parent.mkdir(parents=True, exist_ok=True)
-                result = compress_clip([(p, s) for p, s in sources if Path(p).is_file()], out, self.target_bytes)
+                result = compress_clip([src for src in sources if Path(src[0]).is_file()], out, self.target_bytes)
                 result.update(info)
-                for path, _ in sources:  # the raw MJPEG is no longer needed
-                    Path(path).unlink(missing_ok=True)
+                for src in sources:  # the raw MJPEG (and the rest of the recording) is no longer needed
+                    Path(src[0]).unlink(missing_ok=True)
                 print(f"[video] clip {out.name}: {result['seconds']} s, {result['bytes'] / 1e6:.1f} MB, "
                       f"{result['codec']} {result['width']} px {result['fps']:g} fps"
                       f"{' (end cut to fit)' if result['trimmed'] else ''}, "
@@ -383,8 +408,10 @@ class FallRecorder:
                 result = {"error": f"{type(exc).__name__}: {exc}", **info}
                 print(f"[video] compression failed: {result['error']}", file=sys.stderr, flush=True)
             finally:
-                for path, _ in sources:
-                    self._unbusy(path)
+                for src in sources:
+                    self._unbusy(src[0])
+                if segment.preroll is not None:
+                    self._unbusy(segment.preroll.path)
             if self.on_clip is not None:
                 try:
                     self.on_clip(result)

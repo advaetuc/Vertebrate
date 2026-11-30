@@ -72,8 +72,9 @@ class RecorderTest(unittest.TestCase):
 
     def test_fall_extends_the_recording_until_it_ends(self):
         """Interval 10 s; a fall from 14 s to 26 s (4 s into the second segment).
-        The recording goes on past 20 s until the fall ended (26 s + 2 s), keeps
-        5 s from before the segment, and is compressed into one MP4."""
+        The recording goes on past 20 s until the fall ended (26 s + 2 s), but only
+        5 s before the fall (1 s of it from the segment before) to 10 s after it is
+        compressed into the MP4; nothing else is kept."""
         recorder = self.recorder()
         run(recorder, 40, fallen=lambda t: 14 <= t < 26)
         recorder.close()
@@ -83,10 +84,10 @@ class RecorderTest(unittest.TestCase):
         self.assertNotIn("error", clip)
         self.assertLessEqual(clip["bytes"], rec.VIDEO_TARGET_BYTES)
         self.assertLessEqual(clip["bytes"], rec.DISCORD_FILE_LIMIT)
-        self.assertAlmostEqual(clip["seconds"], 5 + (28 - 10), delta=1.0)  # pre-roll + 10 s .. 28 s
+        self.assertAlmostEqual(clip["seconds"], rec.CLIP_BEFORE_S + rec.CLIP_AFTER_S, delta=0.3)  # 9 s .. 24 s
         self.assertEqual(clip["fall_at"], WALL0 + timedelta(seconds=14))
-        started = (clip["started"] - WALL0).total_seconds()  # the last 5 s of the first segment
-        self.assertAlmostEqual(started, 5.0, delta=1 / FPS + 1e-6)
+        self.assertEqual(clip["started"], WALL0 + timedelta(seconds=9))
+        self.assertEqual(clip["ended"], WALL0 + timedelta(seconds=24))
         self.assertTrue(Path(clip["path"]).is_file())
         self.assertEqual(files(self.dir), [f"clips/{Path(clip['path']).name}"])  # raw segments removed
         capture = cv2.VideoCapture(clip["path"])
@@ -96,29 +97,41 @@ class RecorderTest(unittest.TestCase):
         capture.release()
         self.assertEqual(frames, clip["frames"])
 
-    def test_long_fall_is_one_recording(self):
-        """A fall lasting several intervals is not cut at the interval."""
+    def test_long_fall_is_one_short_clip(self):
+        """A fall lasting several intervals is one recording, and the clip is
+        still only 5 s before to 10 s after the fall (here 3 s: 3 s before it)."""
         recorder = self.recorder()
         run(recorder, 50, fallen=lambda t: 3 <= t < 42)
         recorder.close()
         self.assertTrue(self.clips.event.wait(60))
         self.assertEqual(len(self.clips.items), 1)
-        self.assertGreaterEqual(self.clips.items[0]["seconds"], 43)
+        self.assertAlmostEqual(self.clips.items[0]["seconds"], 3 + rec.CLIP_AFTER_S, delta=0.3)
+        self.assertEqual(files(self.dir), [f"clips/{Path(self.clips.items[0]['path']).name}"])
+
+    def test_fall_late_in_a_segment(self):
+        """A fall 8 s into the first segment: 3 s .. 18 s of the recording."""
+        recorder = self.recorder(interval=30)
+        run(recorder, 40, fallen=lambda t: 8 <= t < 12)
+        recorder.close()
+        self.assertTrue(self.clips.event.wait(60))
+        clip = self.clips.items[0]
+        self.assertAlmostEqual(clip["seconds"], 15, delta=0.3)
+        self.assertEqual(clip["started"], WALL0 + timedelta(seconds=3))
 
     def test_camera_stop_during_a_fall_keeps_it(self):
         recorder = self.recorder(interval=30)
         run(recorder, 12, fallen=lambda t: t >= 6)
         recorder.close()
         self.assertTrue(self.clips.event.wait(60))
-        self.assertAlmostEqual(self.clips.items[0]["seconds"], 12, delta=1.0)
+        self.assertAlmostEqual(self.clips.items[0]["seconds"], 11, delta=0.3)  # 1 s .. 12 s: stopped early
 
     def test_slow_camera_keeps_real_time(self):
-        """At 5 fps each frame fills two video frames, so 20 s stays about 20 s."""
+        """At 5 fps each frame fills two video frames, so 10 s stays about 10 s."""
         recorder = self.recorder(interval=30)
-        run(recorder, 20, fallen=lambda t: True, fps=5.0)
+        run(recorder, 20, fallen=lambda t: t >= 6, fps=5.0)
         recorder.close()
         self.assertTrue(self.clips.event.wait(60))
-        self.assertAlmostEqual(self.clips.items[0]["seconds"], 20, delta=1.5)
+        self.assertAlmostEqual(self.clips.items[0]["seconds"], 15, delta=0.5)
 
     def test_interval_is_clamped(self):
         self.assertEqual(rec.FallRecorder(1).interval, rec.RECORD_INTERVAL_RANGE[0])
@@ -152,6 +165,10 @@ class CompressTest(unittest.TestCase):
     def test_keep_last_seconds_of_a_source(self):
         clip = rec.compress_clip([(self.source, 5.0), (self.source, None)], self.dir / "out.mp4", 10**9)
         self.assertAlmostEqual(clip["seconds"], 25.0, delta=0.2)
+
+    def test_cut_a_window_from_a_source(self):
+        clip = rec.compress_clip([(self.source, None, 4.0, 14.0)], self.dir / "out.mp4", 10**9)
+        self.assertAlmostEqual(clip["seconds"], 10.0, delta=0.2)
 
 
 class CacheTest(unittest.TestCase):
@@ -209,6 +226,7 @@ class DiscordUploadTest(unittest.TestCase):
         embed = video_embed("Mac", {"fall_at": WALL0, "seconds": 23.4, "bytes": 1_650_000, "trimmed": True,
                                     "h264": False}, {2, 1})
         self.assertEqual(embed["title"], "🎥 Fall video — #1, #2")
+        self.assertIn("5 s before the fall to 10 s after", embed["description"])
         self.assertIn("cut to fit", embed["description"])
         self.assertIn("Download the file", embed["description"])
         self.assertEqual([f["value"] for f in embed["fields"][:3]], ["19:00:00", "23 s", "1.6 MB"])

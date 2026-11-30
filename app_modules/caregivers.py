@@ -331,7 +331,7 @@ def video_embed(device: str, clip: dict, person_ids=(), location=None) -> dict:
         {"name": "Length", "value": f"{clip.get('seconds', 0):.0f} s", "inline": True},
         {"name": "Size", "value": f"{clip.get('bytes', 0) / 1e6:.1f} MB", "inline": True},
     ]
-    note = "From a few seconds before the fall until it ended."
+    note = "From 5 s before the fall to 10 s after it."
     if clip.get("trimmed"):
         note += " The end was cut to fit Discord's upload limit."
     if not clip.get("h264", True):
