@@ -147,7 +147,7 @@ def replay_clip(cache: dict, fps: float | None = DEFAULT_FPS, expected_label: st
         states = [posture_state(box, joints, width, height) for box, joints in zip(boxes, joints_list)]
         tracks = tracker.update(boxes, [state == "fallen" for state in states], joints_list, states,
                                 TIME_OFFSET_S + float(cache["timestamps"][i]), confs=list(keypoint_conf))
-        for track in tracks:
+        for track in {id(t): t for t in tracks}.values():  # two boxes of one person count once
             hits[track.id] = hits.get(track.id, 0) + 1
         confirmed = confirmed or bool(tracker.confirmed_ids())
         values = keypoint_conf[np.isfinite(keypoint_conf)]

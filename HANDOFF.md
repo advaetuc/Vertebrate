@@ -27,11 +27,12 @@ falls. See [`CONTEXT.md`](CONTEXT.md) for architecture and agent rules and
 | Fall Engine v2 Phase 3 | `kinematics.py`; partition-complete descent with `v_hip_peak` / `omega_peak` / `view_quality`; ternary patterns (no hands tie-break, front-on abstains); chest needs a lean or slowing walk. Not committed; not yet run on macOS or a camera |
 | Fall Engine v2 Phase 4 | Pure monotonic `priority_of()` (Check only on positive evidence; collapse Critical after 4 s still, chest after 8 s), `critical_basis`, `posture_now`, 1.5 s downgrade dwell in `PostFallWatch`, exhaustive monotonic safety test. Not committed; not yet run on macOS or a camera |
 | Fall Engine v2 Phase 5 | One caregiver message per person-fall: pure `notifypolicy.NotifyPlanner` (Critical at once or after 10 s for kinetics, Urgent at the siren or 30 s cap, Check / Recovered at the end, unknown on camera stop), `notification_embed()`, `MainWindow` wiring; old message kinds and `_start_pending` removed. Not committed; not yet run on macOS, a camera or Discord |
+| Partly visible after a fall | Same-person duplicate boxes merged, joint-based matching, unjudged posture keeps the streak (one fall stays one person and one fall). Not committed; not yet run on macOS or a camera |
 | Automated checks | The original 48 tests and bytecode compilation passed on macOS. The new Fall Engine v2 tests passed only in a Linux sandbox with a stand-in for PySide6; after Phase 5 no Qt test module (`test_ui_*`, `test_frame_signal.py`, `test_notify_window.py`) has been run |
 
 ## Do these first
 
-1. Run `.venv/bin/python -m unittest discover -s tests -v` (136 tests; the synthetic matrix takes 1-2 minutes),
+1. Run `.venv/bin/python -m unittest discover -s tests -v` (145 tests; the synthetic matrix takes 1-2 minutes),
    `.venv/bin/python -m compileall -q app.py app_modules tests tools` and
    `git diff --check` on macOS, then commit Phases 0-5.
 2. Camera retest: person A stands fully in view, then falls (onto a mat); person
@@ -45,6 +46,7 @@ falls. See [`CONTEXT.md`](CONTEXT.md) for architecture and agent rules and
 
 | When | Change |
 |---|---|
+| 29 Nov | Partly visible fall fix (`tracking.py`): when the legs or head are hidden after a fall, a whole-body box and a visible-joints box of the same person no longer become two IDs (`same_person_duplicates()`), tracks also match on remembered joint positions, and a lying frame with hidden legs no longer resets the streak (`posture_unjudged()`, history state `partial`); `annotate()` counts a person once; replay counts hits once per frame; `tests/test_partial_view.py` (9). Synthetic repro: 14 of 16 runs gave 2-4 IDs / falls before, 0 after. |
 | 29 Nov | Fall Engine v2 Phase 5: one Discord message per person-fall. New pure `app_modules/notifypolicy.py` (`NotifyPlanner`, `NotifySnapshot`, `Notification`, `NOTIFY_CRITICAL_KINETIC_HOLD_S` 10 s, `NOTIFY_DOWN_CAP_S` 30 s); `caregivers.notification_embed()`; `MainWindow` steps one planner per person from `check_alarm()`, the fall end and `camera_finished()`; removed `_start_pending`, `_flush_start()` and the seven `notify_*` methods; dialog per-event boxes hidden; `tests/test_notify_policy.py` (19) and `tests/test_notify_window.py` (1). |
 | 29 Nov | Fall Engine v2 Phase 4: pure `priority_of()` with positive-evidence Check (unknown flags never benign), `COLLAPSE_STILL_S` 4.0 / `CHEST_STILL_S` 8.0 (the unreachable sudden-chest clause dropped, blueprint §7.3); `critical_basis()`; `posture_now`; `PRIORITY_DWELL_S` 1.5 s downgrade dwell; `moved_after_critical` only on purposeful movement; `tests/test_triage_v2.py` (19 tests) and two Phase 4 keys added to the Phase 2 report-keys test. |
 | 29 Nov | Fall Engine v2 Phase 3: pure-NumPy `app_modules/kinematics.py`; `descent_analysis()` on median-filtered joints with `start_posture`, `v_hip_peak`, `omega_peak`, `view_quality` and a no-gap partition; ternary `fall_pattern()` (50 % crossings, 0.08 s lead, front-on abstention) and `gradual_pattern()` (chest needs a lean or slowing walk); replay fills `v_hip_peak` / `view_quality`; `tests/test_kinematics_v2.py` (16 tests, `tests/synthetic_falls.py`). On the 240-run synthetic matrix: 0 wrong labels (Phase 2 rules: 124). |

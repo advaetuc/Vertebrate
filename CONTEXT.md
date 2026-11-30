@@ -70,7 +70,32 @@ qualifies for no other such track) whose long side is within ±35 % of the
 person's standing box height (`stand_h`, when known). A new ID never inherits
 a watch. Each person has their own streak: a fallen frame adds one
 (capped at five), a detected non-fallen frame resets it, a missed frame leaves
-it. After `TRACK_MAX_MISSES` = 15 missed frames the ID is dropped. A person is
+it.
+
+**Partly visible people.** After a fall the legs (or the head) may be hidden,
+and the pose model then switches between a box around the whole body and a box
+around only the visible joints, or returns both in one frame. Three rules keep
+that one person and one fall (`tracking.py`):
+- *Same-person duplicates:* in one frame, a box ≥ `DUP_CONTAIN` = 0.8 inside
+  another whose shared joints (≥ 3) are within `DUP_KP_TORSOS` = 0.25 torso is
+  the same person (`same_person_duplicates()`): the detection with more
+  visible joints is used, the other gets the same `Track` and changes nothing;
+  `annotate()` draws and counts it once. Boxes without joints are never merged;
+  two people one behind the other have joints apart and are not merged.
+- *Joint matching:* each track remembers where each joint was last seen
+  (`Track.joints`, within `JOINT_MEMORY_S` = 1 s). A detection whose ≥
+  `POSE_MIN_JOINTS` = 4 shared joints have a median distance ≤
+  `POSE_MATCH_TORSOS` = 0.5 torso from them (or from them moved by the
+  prediction) matches whatever its box shape, and such matches are taken
+  first.
+- *Unjudged posture:* a `standing` result with no hip-and-leg pair visible
+  and a torso that is not upright (`posture_unjudged()`, e.g. lying with the
+  legs hidden: the wide-box rule needs the legs) is no evidence either way:
+  the streak is kept, as for a missed frame, and the history stores the
+  sample as `"partial"` (never a standing or sitting frame for the analysis,
+  `posture_now` or recovery; label `Partly visible`). An upright torso with
+  hidden legs (standing behind furniture) still resets the streak.
+  `posture_state()` itself is unchanged. After `TRACK_MAX_MISSES` = 15 missed frames the ID is dropped. A person is
 **confirmed** at five consecutive fallen frames and stays confirmed through up
 to `ALERT_HOLD_MISSES` = 3 missed frames. The alert is on while at least one
 person is confirmed; fallen frames from different people never add up. IDs
@@ -798,15 +823,17 @@ Automated tests use `unittest` and need no camera:
 | `tests/test_stillness_v2.py` | 9 | Jittery still person (5 px at 40/80/160 px torsos) reaches critical; clean timing unchanged at 15/30 fps; jitter floor; 0.2 s twitch keeps counting; 1.2 s movement and a 0.35 core shift reset; moved after critical; low-confidence limb wobble ignored; report keys |
 | `tests/test_kinematics_v2.py` | 16 | `kinematics.py` units; 240-run synthetic matrix (collapse, slip, trip, sit-down, controlled × 0/45/90° × 15/30 fps × 8 seeds) with no confident wrong label; side-on slip 16/16; front-on trip never collapse; phone at chest is not `chest`, slumping is. Helper: `tests/synthetic_falls.py`. Takes about 1-2 minutes |
 | `tests/test_tracking_v2.py` | 12 | Transient detections never bystanders, 3-frame bystanders counted, tentative streaks; one ID through a 0.3 s fall with a 2-frame dropout at 15/30 fps; no swap 1.0-1.5 torso lengths apart; widened gate (one-to-one, size, standing excluded); keypoint confidence masking |
+| `tests/test_partial_view.py` | 9 | Partly visible fall (ankles, legs, legs+hips or head+shoulders hidden; whole-body / visible-joints / both boxes in irregular runs; 16 runs): one ID, one person-fall, one fall log event, alert never drops; same-person duplicates merged, two people behind each other not; joint matching when the box gates fail; unjudged posture keeps the streak, upright with hidden legs still resets, `posture_now` stays lying; `annotate()` counts one person |
 | `tests/test_notify_policy.py` | 19 | Phase 5 planner (pure, injected clock): one send per person-fall in every scenario; end outcomes (standing Recovered, sitting / lying / unknown Check, stored posture after the watch expires); Urgent at the siren and at the 30 s cap; Urgent ending early; kinetic Critical after 10 s with cancel, restart and `critical_basis` None during the dwell; stillness Critical at once; Check promoted at the siren; camera stop; two people; never Recovered on unknown |
 | `tests/test_notify_window.py` | 1 | Offscreen `MainWindow` with a stub notifier: fall confirmation sends nothing; stopping the camera sends one Urgent "outcome unknown" |
 | `tests/test_triage_v2.py` | 19 | Phase 4 priority rules and constants; purity (deterministic, input unchanged); `critical_basis`; exhaustive monotonic safety property (over 50 000 field replacements); unknown flags never open Check; downgrade dwell (immediate upgrades and recovered, 1.5 s hold, reset on re-escalation, held in the live report); `posture_now` lying / sitting / unknown / standing; a 0.4 s stir after critical is not `moved_after_critical` |
-| **Total** | **136** | |
+| **Total** | **145** | |
 
-The original 48 tests passed on macOS on 29 Nov 2026 using real PySide6. The 88
-Fall Engine v2 tests (`test_replay_harness.py`, `test_tracking_v2.py`,
-`test_stillness_v2.py`, `test_kinematics_v2.py`, `test_triage_v2.py`,
-`test_notify_policy.py`, `test_notify_window.py`) have not yet been run with
+The original 48 tests passed on macOS on 29 Nov 2026 using real PySide6. The 97
+Fall Engine v2 and partial-view tests (`test_replay_harness.py`,
+`test_tracking_v2.py`, `test_stillness_v2.py`, `test_kinematics_v2.py`,
+`test_triage_v2.py`, `test_notify_policy.py`, `test_notify_window.py`,
+`test_partial_view.py`) have not yet been run with
 the project's macOS environment; all but `test_notify_window.py` (needs real
 PySide6) passed in a Linux sandbox with a stand-in for PySide6, together with
 `test_fall_analysis.py` and `test_fall_log.py`. After Phase 5 the Qt test
@@ -835,7 +862,9 @@ or the fall log.
 3. Preserve the posture rules and per-person confirmation: too-close first;
    ratio `> 1.2` with lower body visible; spine `shoulders_y > hips_y + 20`;
    five consecutive fallen frames of the SAME person; reset on that person's
-   non-fallen frame; streak kept on a missed detection; the helper exemption
+   non-fallen frame (one whose posture could be judged: a partly visible,
+   unjudged frame keeps the streak, 29 Nov, see *Partly visible people*);
+   streak kept on a missed detection; the helper exemption
    only while the torso is upright. Document any requested change here.
 4. Preserve thread ownership. Never update widgets from `CameraThread`, share a
    NumPy-backed live QImage, or destroy an active QThread. Keep `frame_ready`'s
@@ -892,8 +921,12 @@ or the fall log.
 - **Tracker ID changes** when people overlap or during fast falls the widened
   gate cannot match one-to-one (box and anchor matching only, no appearance
   model) give "type unclear: not seen standing first"; a person hidden for more
-  than 15 frames returns with a new ID. The Phase 1 gate is tested on synthetic
-  falls only.
+  than 15 frames returns with a new ID. The Phase 1 gate and the partly-visible
+  rules are tested on synthetic falls only.
+- A person lying with the legs hidden stays a confirmed fall for as long as
+  they stay hidden and the torso stays horizontal; getting up is seen only once
+  the torso is upright. Someone lying towards the camera with hidden legs can
+  look upright (as before) and reset the streak.
 - `DET_CONF_MIN` = 0.45 may drop a real person who is partly hidden or far
   away; a dropped frame counts as a missed frame, not as standing.
 - A helper touching the fallen person can mix keypoints, which may read as

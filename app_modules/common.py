@@ -221,7 +221,8 @@ def annotate(frame, result, tracker, timestamp=None):
     `tracker` is a tracking.PersonTracker (worker thread only). With a
     timestamp (time.monotonic()), each person's pose history is updated too.
     Returns (confirmed person IDs, leading person's streak, leading person's ID
-    or 0, number of people detected)."""
+    or 0, number of people detected). Two boxes of one person (whole body and
+    visible joints only) count, and are drawn, once."""
     boxes = result.boxes.xyxy.cpu().numpy() if result.boxes is not None else np.empty((0, 4))
     points = result.keypoints.xy.cpu().numpy() if result.keypoints is not None else None
     kp_confs = (result.keypoints.conf.cpu().numpy()
@@ -234,9 +235,14 @@ def annotate(frame, result, tracker, timestamp=None):
     tracks = tracker.update(boxes, fallen, joints_list, states, timestamp, confs=confs_list)
     fallen_reports = tracker.aftermath() if hasattr(tracker, "aftermath") else {}
     for box, joints, state, track in zip(boxes, joints_list, states, tracks):
+        if hasattr(track, "box") and not np.allclose(tuple(map(float, box)), track.box):
+            continue  # a second box of the same person: the tracker kept the other one
         is_fallen = state == "fallen"
         helping = is_fallen and getattr(track, "helping", False)  # kneeling beside someone who fell
+        partial = getattr(track, "partial", False)  # too little of the body to judge the posture
         color = GREEN if helping else RED if is_fallen else TOO_CLOSE_BGR if state == "too_close" else GREEN
+        if partial:
+            color = RED if track.confirmed or track.streak else TOO_CLOSE_BGR
         thickness = 4 if track.confirmed else 2
         x1, y1, x2, y2 = map(int, box)
         cv2.rectangle(frame, (x1, y1), (x2, y2), color, thickness)
@@ -249,6 +255,8 @@ def annotate(frame, result, tracker, timestamp=None):
             text = f"#{track.id} Helping" + bystander_label(fallen_reports, track.id)
         elif is_fallen:
             text = f"#{track.id} Fallen posture {track.streak}/{CONSECUTIVE_FRAMES}"
+        elif partial:
+            text = f"#{track.id} Partly visible" + (f" {track.streak}/{CONSECUTIVE_FRAMES}" if track.streak else "")
         elif state == "too_close":
             text = f"#{track.id} Too close to camera"
         else:
@@ -263,7 +271,8 @@ def annotate(frame, result, tracker, timestamp=None):
         for point in joints[visible]:
             cv2.circle(frame, tuple(map(int, point)), 3, color, -1, cv2.LINE_AA)
     leader = tracker.leader()
-    return tracker.confirmed_ids(), (leader.streak if leader else 0), (leader.id if leader else 0), len(boxes)
+    people = len({id(track) for track in tracks})
+    return tracker.confirmed_ids(), (leader.streak if leader else 0), (leader.id if leader else 0), people
 
 def local_weights():
     root = APP_DIR

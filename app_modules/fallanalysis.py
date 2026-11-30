@@ -98,7 +98,7 @@ class PoseSample:
         self.t = t                         # time.monotonic() seconds
         self.box = tuple(map(float, box))  # x1, y1, x2, y2 in pixels
         self.joints = joints               # 17 x 2 pixels, NaN = not visible
-        self.state = state                 # "standing" / "fallen" / "too_close"
+        self.state = state                 # "standing" / "fallen" / "too_close" / "partial" (not judged)
         self.torso = torso_length(joints)  # pixels, or None
         # 17 per-joint confidences from the model, or None (kept for Phase 2)
         self.confs = None if confs is None else np.asarray(confs, dtype=np.float32).reshape(-1)[:17].copy()
@@ -846,7 +846,8 @@ def fall_pattern(history: PoseHistory, descent: dict) -> dict:
     raw_samples, times, joints = _filtered(history)
     view, observable, margin = _view_of(history, descent, scale)
     t0, t1 = descent["t_start"] - PATTERN_PRE_S, descent["t_end"] + PATTERN_POST_S
-    upright_t = [s.t for s in raw_samples if s.t < descent["t_start"] and s.state != "fallen"][-4:]
+    upright_t = [s.t for s in raw_samples if s.t < descent["t_start"]
+                 and s.state not in ("fallen", "partial")][-4:]
     last_t = [s.t for s in raw_samples[-3:]]
     picked = _with_joints(raw_samples, joints, lambda s: s.t in upright_t or s.t in last_t or t0 <= s.t <= t1)
     before = [s for s in picked if s.t in upright_t]  # the last 4 upright frames before the drop
@@ -1107,8 +1108,8 @@ class PostFallWatch:
         self._last_seen_t = t
         if latest.state == "fallen":
             self._not_fallen_since = None
-        elif self._not_fallen_since is None:
-            self._not_fallen_since = t
+        elif latest.state != "partial" and self._not_fallen_since is None:
+            self._not_fallen_since = t  # a partly visible frame is no evidence of sitting up
         if latest.state == "standing" and self._hips_risen(latest):
             self.standing_since = self.standing_since if self.standing_since is not None else t
             if t - self.standing_since >= RECOVER_S:

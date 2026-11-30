@@ -1,0 +1,878 @@
+diff --git a/CONTEXT.md b/CONTEXT.md
+index d8d2733..c2f3ac7 100644
+--- a/CONTEXT.md
++++ b/CONTEXT.md
+@@ -51,9 +51,12 @@ local workspaces under `.archive/`.
+ 
+ Image Y increases downwards. A missing, non-finite or zero joint disables the
+ spine predicate for that person. Posture uses no keypoint-confidence cutoff
+-(YOLO reports undetected joints as 0, 0); the model only returns person boxes
+-with confidence ≥ `DET_CONF_MIN` = 0.45 (`common.py`, passed to
+-`model.predict(conf=…)`).
++(YOLO reports undetected joints as 0, 0). The model returns person boxes with
++confidence ≥ `DET_CONF_MIN` = 0.25 (`common.py`, passed to
++`model.predict(conf=…)`); with hysteresis, only a box ≥ `DET_CONF_NEW_TRACK` =
++0.50 may start a new person, and a lower one may only continue someone already
++tracked (a partly hidden person's box is often less certain). The tracker gets
++only the detector's boxes; keypoints are used for posture and analysis.
+ 
+ **Per-person confirmation** (`tracking.py`). `PersonTracker` (pure NumPy)
+ links each detection to a person ID across frames: greedy matching by box IoU ≥
+@@ -70,7 +73,39 @@ qualifies for no other such track) whose long side is within ±35 % of the
+ person's standing box height (`stand_h`, when known). A new ID never inherits
+ a watch. Each person has their own streak: a fallen frame adds one
+ (capped at five), a detected non-fallen frame resets it, a missed frame leaves
+-it.
++it. After `TRACK_MAX_MISSES` = 30 missed frames (2 s at 15 fps) the ID is
++dropped. A person is **confirmed** at five consecutive fallen frames and stays
++confirmed through up to `ALERT_HOLD_MISSES` = 3 missed frames. The alert is on
++while at least one person is confirmed; fallen frames from different people
++never add up. IDs restart with each camera session and identify a track, not
++who the person is. `Track.hits` counts matched frames; a track with fewer than
++`MIN_TRACK_HITS` = 3 is tentative: its fall streak grows at once, but it is
++never passed to anyone's bystander analysis, so 1-2 frame false detections
++never count as people nearby.
++
++**Occlusion-tolerant association.** Besides its last and predicted box, each
++track is compared at an EMA of its boxes (`Track.smooth_box`, `BOX_EMA_ALPHA`
++= 0.5; matching only, posture and drawing use the detector's box). A track
++with no match then takes a box that lies ≥ `TRACK_MIN_IOMIN` = 0.8 inside its
++box or the other way round (intersection over the smaller area: a box that
++shrank when the legs were hidden), one-to-one only and not when their shared
++joints are more than `POSE_VETO_TORSOS` = 1.0 torso apart. A fall watched for
++someone only hidden (missed, not seen standing) is not ended by the 2 s
++posture-cleared timer.
++
++**Fall zones (ID switch after a fall).** Alerts and cases are per person ID
++(`MainWindow` keeps one `NotifyPlanner` per ID), so a new ID for the same
++fallen person would start a second fall and a second alert. A confirmed fall
++records a `FallZone` (centre of the person's box, radius `FALL_ZONE_RADIUS` =
++1.5 box widths, kept while the fall is watched and for `FALL_ZONE_COOLDOWN_S`
++= 20 s after the person was last seen; dropped on recovery or a cleared
++posture). When a new ID confirms a fall inside a zone and was first seen
++there, while the zone's person is not seen this frame and is the person lost
++most recently nearest to where the new ID appeared, it is an ID switch: the
++track takes over the original ID, fall watch and pose history
++(`_continue_fall()`, a `[tracking] #N is #M again` console line), so no
++second fall, case row or alert starts. Two people falling side by side (both
++seen), or someone who walked in from elsewhere, stay two people and two falls.
+ 
+ **Partly visible people.** After a fall the legs (or the head) may be hidden,
+ and the pose model then switches between a box around the whole body and a box
+@@ -95,15 +130,7 @@ that one person and one fall (`tracking.py`):
+   sample as `"partial"` (never a standing or sitting frame for the analysis,
+   `posture_now` or recovery; label `Partly visible`). An upright torso with
+   hidden legs (standing behind furniture) still resets the streak.
+-  `posture_state()` itself is unchanged. After `TRACK_MAX_MISSES` = 15 missed frames the ID is dropped. A person is
+-**confirmed** at five consecutive fallen frames and stays confirmed through up
+-to `ALERT_HOLD_MISSES` = 3 missed frames. The alert is on while at least one
+-person is confirmed; fallen frames from different people never add up. IDs
+-restart with each camera session and identify a track, not who the person is.
+-`Track.hits` counts matched frames; a track with fewer than `MIN_TRACK_HITS` =
+-3 is tentative: its fall streak grows at once, but it is never passed to
+-anyone's bystander analysis, so 1-2 frame false detections never count as
+-people nearby.
++  `posture_state()` itself is unchanged.
+ 
+ **Helper exemption.** A person who came near a fallen person while standing
+ (a bystander) and now kneels or crouches beside them does not grow a fall
+@@ -405,8 +432,9 @@ There is no database or user record schema. No snapshots or clips are saved.
+ | Data | Lifetime/location | Notes |
+ |---|---|---|
+ | Webcam frame | Worker memory | BGR NumPy array, annotated in place |
+-| Model result | One inference iteration | Boxes (conf ≥ 0.45), `keypoints.xy` and `keypoints.conf` |
+-| Person tracks | Worker session | ID, box, streak (cap 5), misses, helping flag; dropped after 15 misses |
++| Model result | One inference iteration | Boxes (conf ≥ 0.25; ≥ 0.50 to start a person), `keypoints.xy` and `keypoints.conf` |
++| Person tracks | Worker session | ID, box (+ EMA), streak (cap 5), misses, joints last seen, helping flag; dropped after 30 misses |
++| Fall zones | Worker session | Place of each watched fall, for the ID-switch guard; 20 s after last seen |
+ | Pose history | Worker session, per track | Last 8 s of keypoints, box, posture state |
+ | Post-fall watch | Worker session, per track | `Track.watch`: movement, bystanders, fall type, pattern |
+ | Display image | One pending signal | RGB QImage detached with `copy()`; at most one pending |
+@@ -794,7 +822,8 @@ fewer than 3 frames. `v_hip_peak` and `view_quality` come from the report
+ (Phase 3).
+ Labels come from `--labels` (CSV or JSON), `--expected-label`,
+ `--expected-people` or `--label-from-name`. `--det-conf` (default
+-`DET_CONF_MIN`, 0 = keep all) applies the app's box gate at replay time, and the
++`DET_CONF_MIN`, 0 = keep all and no new-track threshold) applies the app's box
++gate and its `DET_CONF_NEW_TRACK` hysteresis at replay time, and the
+ cached keypoint confidences go to the tracker as live. Caches are extracted at
+ Ultralytics' default 0.25 so one cache can be replayed at any gate. The live
+ app does not use `tools/`.
+@@ -823,17 +852,18 @@ Automated tests use `unittest` and need no camera:
+ | `tests/test_stillness_v2.py` | 9 | Jittery still person (5 px at 40/80/160 px torsos) reaches critical; clean timing unchanged at 15/30 fps; jitter floor; 0.2 s twitch keeps counting; 1.2 s movement and a 0.35 core shift reset; moved after critical; low-confidence limb wobble ignored; report keys |
+ | `tests/test_kinematics_v2.py` | 16 | `kinematics.py` units; 240-run synthetic matrix (collapse, slip, trip, sit-down, controlled × 0/45/90° × 15/30 fps × 8 seeds) with no confident wrong label; side-on slip 16/16; front-on trip never collapse; phone at chest is not `chest`, slumping is. Helper: `tests/synthetic_falls.py`. Takes about 1-2 minutes |
+ | `tests/test_tracking_v2.py` | 12 | Transient detections never bystanders, 3-frame bystanders counted, tentative streaks; one ID through a 0.3 s fall with a 2-frame dropout at 15/30 fps; no swap 1.0-1.5 torso lengths apart; widened gate (one-to-one, size, standing excluded); keypoint confidence masking |
++| `tests/test_occlusion_tracking.py` | 14 | Box shrinking to 50 % / 40 % of its area keeps the ID; 15 % via the containment fallback (one-to-one); EMA box; confidence hysteresis; a hidden fallen person keeps ID and fall; drop after 30 misses; forced ID switch at a confirmed fall continues it (one ID, one fall); side-by-side falls and a walk-in stay two; zone ends on recovery and after the cooldown; partly visible fall with joints keeps one ID |
+ | `tests/test_partial_view.py` | 9 | Partly visible fall (ankles, legs, legs+hips or head+shoulders hidden; whole-body / visible-joints / both boxes in irregular runs; 16 runs): one ID, one person-fall, one fall log event, alert never drops; same-person duplicates merged, two people behind each other not; joint matching when the box gates fail; unjudged posture keeps the streak, upright with hidden legs still resets, `posture_now` stays lying; `annotate()` counts one person |
+ | `tests/test_notify_policy.py` | 19 | Phase 5 planner (pure, injected clock): one send per person-fall in every scenario; end outcomes (standing Recovered, sitting / lying / unknown Check, stored posture after the watch expires); Urgent at the siren and at the 30 s cap; Urgent ending early; kinetic Critical after 10 s with cancel, restart and `critical_basis` None during the dwell; stillness Critical at once; Check promoted at the siren; camera stop; two people; never Recovered on unknown |
+ | `tests/test_notify_window.py` | 1 | Offscreen `MainWindow` with a stub notifier: fall confirmation sends nothing; stopping the camera sends one Urgent "outcome unknown" |
+ | `tests/test_triage_v2.py` | 19 | Phase 4 priority rules and constants; purity (deterministic, input unchanged); `critical_basis`; exhaustive monotonic safety property (over 50 000 field replacements); unknown flags never open Check; downgrade dwell (immediate upgrades and recovered, 1.5 s hold, reset on re-escalation, held in the live report); `posture_now` lying / sitting / unknown / standing; a 0.4 s stir after critical is not `moved_after_critical` |
+-| **Total** | **145** | |
++| **Total** | **159** | |
+ 
+ The original 48 tests passed on macOS on 29 Nov 2026 using real PySide6. The 97
+ Fall Engine v2 and partial-view tests (`test_replay_harness.py`,
+ `test_tracking_v2.py`, `test_stillness_v2.py`, `test_kinematics_v2.py`,
+ `test_triage_v2.py`, `test_notify_policy.py`, `test_notify_window.py`,
+-`test_partial_view.py`) have not yet been run with
++`test_partial_view.py`, `test_occlusion_tracking.py`) have not yet been run with
+ the project's macOS environment; all but `test_notify_window.py` (needs real
+ PySide6) passed in a Linux sandbox with a stand-in for PySide6, together with
+ `test_fall_analysis.py` and `test_fall_log.py`. After Phase 5 the Qt test
+@@ -921,14 +951,20 @@ or the fall log.
+ - **Tracker ID changes** when people overlap or during fast falls the widened
+   gate cannot match one-to-one (box and anchor matching only, no appearance
+   model) give "type unclear: not seen standing first"; a person hidden for more
+-  than 15 frames returns with a new ID. The Phase 1 gate and the partly-visible
++  than 30 frames returns with a new ID (then the fall zone may restore it if
++  they are still down at the same place). The Phase 1 gate and the partly-visible
+   rules are tested on synthetic falls only.
+ - A person lying with the legs hidden stays a confirmed fall for as long as
+   they stay hidden and the torso stays horizontal; getting up is seen only once
+   the torso is upright. Someone lying towards the camera with hidden legs can
+   look upright (as before) and reset the streak.
+-- `DET_CONF_MIN` = 0.45 may drop a real person who is partly hidden or far
+-  away; a dropped frame counts as a missed frame, not as standing.
++- A person whose boxes stay below `DET_CONF_NEW_TRACK` = 0.50 is never tracked
++  (far away or hidden from the start); a dropped frame counts as a missed frame,
++  not as standing. Lower-confidence boxes (from 0.25) may also carry more false
++  detections into existing tracks.
++- A fall zone can merge a second person into the first fall only if they appear
++  at the fallen person's place while that person is hidden and nobody else
++  vanished nearer; then one case and one alert cover both.
+ - A helper touching the fallen person can mix keypoints, which may read as
+   movement.
+ - Movement needs 0.35 s of movement frames and resetting stillness needs 1.2 s
+diff --git a/HANDOFF.md b/HANDOFF.md
+index d87f8b8..bcf03fc 100644
+--- a/HANDOFF.md
++++ b/HANDOFF.md
+@@ -22,17 +22,18 @@ falls. See [`CONTEXT.md`](CONTEXT.md) for architecture and agent rules and
+ | Case Desk Phase 3 | Spine, priority ladder, per-person case rows and Fall log link verified offscreen |
+ | Case Desk Phase 2 | State-reactive reticle, high-contrast watermark and fixed-height banner verified offscreen |
+ | Fall Engine v2 Phase 0 | Stale post-fall watch fixed; `tools/extract_poses.py` and `tools/replay.py` built. Not committed; not yet run on macOS |
+-| Fall Engine v2 Phase 1 | Box gate `DET_CONF_MIN` 0.45, keypoint confidence masking in the pose history, `MIN_TRACK_HITS` 3 for bystanders, multi-anchor fall-aware matching. Not committed; not yet run on macOS or a camera |
++| Fall Engine v2 Phase 1 | Box gate `DET_CONF_MIN` 0.45 (since replaced by 0.25 / 0.50 hysteresis), keypoint confidence masking in the pose history, `MIN_TRACK_HITS` 3 for bystanders, multi-anchor fall-aware matching. Not committed; not yet run on macOS or a camera |
+ | Fall Engine v2 Phase 2 | Core-weighted movement with a jitter floor, 0.35 s time debounce, stillness reset only on 1.2 s or a 0.35 core shift. Not committed; not yet run on macOS or a camera |
+ | Fall Engine v2 Phase 3 | `kinematics.py`; partition-complete descent with `v_hip_peak` / `omega_peak` / `view_quality`; ternary patterns (no hands tie-break, front-on abstains); chest needs a lean or slowing walk. Not committed; not yet run on macOS or a camera |
+ | Fall Engine v2 Phase 4 | Pure monotonic `priority_of()` (Check only on positive evidence; collapse Critical after 4 s still, chest after 8 s), `critical_basis`, `posture_now`, 1.5 s downgrade dwell in `PostFallWatch`, exhaustive monotonic safety test. Not committed; not yet run on macOS or a camera |
+ | Fall Engine v2 Phase 5 | One caregiver message per person-fall: pure `notifypolicy.NotifyPlanner` (Critical at once or after 10 s for kinetics, Urgent at the siren or 30 s cap, Check / Recovered at the end, unknown on camera stop), `notification_embed()`, `MainWindow` wiring; old message kinds and `_start_pending` removed. Not committed; not yet run on macOS, a camera or Discord |
+ | Partly visible after a fall | Same-person duplicate boxes merged, joint-based matching, unjudged posture keeps the streak (one fall stays one person and one fall). Not committed; not yet run on macOS or a camera |
++| Occlusion and ID switches | Confidence hysteresis (0.25 to continue, 0.50 to start), containment fallback, EMA matching box, 30-frame persistence, fall zones that turn an ID switch at a fallen person's place into the same fall (no duplicate alert). Not committed; not yet run on macOS or a camera |
+ | Automated checks | The original 48 tests and bytecode compilation passed on macOS. The new Fall Engine v2 tests passed only in a Linux sandbox with a stand-in for PySide6; after Phase 5 no Qt test module (`test_ui_*`, `test_frame_signal.py`, `test_notify_window.py`) has been run |
+ 
+ ## Do these first
+ 
+-1. Run `.venv/bin/python -m unittest discover -s tests -v` (145 tests; the synthetic matrix takes 1-2 minutes),
++1. Run `.venv/bin/python -m unittest discover -s tests -v` (159 tests; the synthetic matrix takes 1-2 minutes),
+    `.venv/bin/python -m compileall -q app.py app_modules tests tools` and
+    `git diff --check` on macOS, then commit Phases 0-5.
+ 2. Camera retest: person A stands fully in view, then falls (onto a mat); person
+@@ -46,6 +47,7 @@ falls. See [`CONTEXT.md`](CONTEXT.md) for architecture and agent rules and
+ 
+ | When | Change |
+ |---|---|
++| 29 Nov | Occlusion-tolerant tracking: `DET_CONF_MIN` 0.25 with `DET_CONF_NEW_TRACK` 0.50 (camera thread unchanged, `annotate()` passes box confidences, low boxes that match nobody are skipped); containment (IoMin 0.8) one-to-one fallback; `Track.smooth_box` EMA view; `TRACK_MAX_MISSES` 30; the posture-cleared timer runs only while seen; `FallZone` + `_continue_fall()` keep the original ID and fall after an ID switch at the same place; replay mirrors the hysteresis; `tests/test_occlusion_tracking.py` (14); the replay fixture's ID-switch gap is now 3 s. |
+ | 29 Nov | Partly visible fall fix (`tracking.py`): when the legs or head are hidden after a fall, a whole-body box and a visible-joints box of the same person no longer become two IDs (`same_person_duplicates()`), tracks also match on remembered joint positions, and a lying frame with hidden legs no longer resets the streak (`posture_unjudged()`, history state `partial`); `annotate()` counts a person once; replay counts hits once per frame; `tests/test_partial_view.py` (9). Synthetic repro: 14 of 16 runs gave 2-4 IDs / falls before, 0 after. |
+ | 29 Nov | Fall Engine v2 Phase 5: one Discord message per person-fall. New pure `app_modules/notifypolicy.py` (`NotifyPlanner`, `NotifySnapshot`, `Notification`, `NOTIFY_CRITICAL_KINETIC_HOLD_S` 10 s, `NOTIFY_DOWN_CAP_S` 30 s); `caregivers.notification_embed()`; `MainWindow` steps one planner per person from `check_alarm()`, the fall end and `camera_finished()`; removed `_start_pending`, `_flush_start()` and the seven `notify_*` methods; dialog per-event boxes hidden; `tests/test_notify_policy.py` (19) and `tests/test_notify_window.py` (1). |
+ | 29 Nov | Fall Engine v2 Phase 4: pure `priority_of()` with positive-evidence Check (unknown flags never benign), `COLLAPSE_STILL_S` 4.0 / `CHEST_STILL_S` 8.0 (the unreachable sudden-chest clause dropped, blueprint §7.3); `critical_basis()`; `posture_now`; `PRIORITY_DWELL_S` 1.5 s downgrade dwell; `moved_after_critical` only on purposeful movement; `tests/test_triage_v2.py` (19 tests) and two Phase 4 keys added to the Phase 2 report-keys test. |
+@@ -89,7 +91,8 @@ Full list with evidence: *Current known limitations* in `CONTEXT.md`.
+   A person still down whose track is lost before any send ends as Check (no
+   ping). Blueprint §7.2.
+ - **Tracker ID changes** during fast falls make the type "unclear" (Phase 1
+-  reduces this in synthetic tests; untested on a camera).
++  reduces this in synthetic tests; untested on a camera). An ID switch at the
++  place of a fall now continues that fall (fall zones).
+ - **Open decision:** should "no movement for 15 s" or a collapse ring the siren
+   at once instead of waiting for the alarm delay?
+ 
+diff --git a/README.md b/README.md
+index 95d5ad9..50c918e 100644
+--- a/README.md
++++ b/README.md
+@@ -102,7 +102,11 @@ others, or both at once. Vertebrate treats two such boxes in one frame as one
+ person, also recognises a person by where their visible joints are, and does
+ not treat a lying person whose legs it cannot see as standing up — so the fall
+ stays one person and one fall, labelled `Partly visible` on the frames where
+-the posture cannot be judged.
++the posture cannot be judged. A less certain box (from 25 % confidence) can
++keep someone already tracked, but only a box the model is at least 50 % sure
++of starts a new person. If the ID still changes at the place where someone fell
++(for example after they were hidden for a moment), the new ID takes back the
++original one and its fall, so caregivers get no second alert.
+ 
+ ## Quickstart · Windows 11 x64 or macOS
+ 
+@@ -422,7 +426,8 @@ reading?** for the signs behind the estimate. After an event ends, the
+   `.venv/bin/python tools/replay.py runtime/cache/poses --label-from-name --expected-people 1`.
+   The result goes to `runtime/reports/replay.csv`; the same caches always give
+   the same file. Replay applies the app's detection gate (`--det-conf`,
+-  default 0.45). See *Offline replay* in `CONTEXT.md` for the columns.
++  default 0.25, with 0.50 needed to start a new person, as live). See
++  *Offline replay* in `CONTEXT.md` for the columns.
+ 
+ ## Workspace after cleanup
+ 
+diff --git a/app_modules/common.py b/app_modules/common.py
+index a5c9412..ca795ac 100644
+--- a/app_modules/common.py
++++ b/app_modules/common.py
+@@ -92,7 +92,11 @@ IS_MACOS = sys.platform == "darwin"
+ 
+ CONSECUTIVE_FRAMES = 5
+ 
+-DET_CONF_MIN = 0.45  # person boxes below this model confidence are ignored (Fall Engine v2 Phase 1)
++# Detection confidence with hysteresis: the model keeps boxes from DET_CONF_MIN, so a
++# partly hidden person (lower confidence) still updates their existing track; only
++# DET_CONF_NEW_TRACK or more may start a new person (tracking.py).
++DET_CONF_MIN = 0.25        # passed to model.predict(conf=...); equals the pose caches' gate
++DET_CONF_NEW_TRACK = 0.50  # a box below this can only continue someone already tracked
+ 
+ GREEN, RED = (80, 220, 100), (60, 60, 255)  # OpenCV BGR
+ 
+@@ -225,6 +229,8 @@ def annotate(frame, result, tracker, timestamp=None):
+     visible joints only) count, and are drawn, once."""
+     boxes = result.boxes.xyxy.cpu().numpy() if result.boxes is not None else np.empty((0, 4))
+     points = result.keypoints.xy.cpu().numpy() if result.keypoints is not None else None
++    box_confs = (result.boxes.conf.cpu().numpy()
++                 if result.boxes is not None and getattr(result.boxes, "conf", None) is not None else None)
+     kp_confs = (result.keypoints.conf.cpu().numpy()
+                 if result.keypoints is not None and result.keypoints.conf is not None else None)
+     joints_list = [points[i] if points is not None and i < len(points) else None for i in range(len(boxes))]
+@@ -232,9 +238,12 @@ def annotate(frame, result, tracker, timestamp=None):
+     frame_h, frame_w = frame.shape[:2]
+     states = [posture_state(box, joints, frame_w, frame_h) for box, joints in zip(boxes, joints_list)]
+     fallen = [state == "fallen" for state in states]  # "too close" never counts towards a fall
+-    tracks = tracker.update(boxes, fallen, joints_list, states, timestamp, confs=confs_list)
++    tracks = tracker.update(boxes, fallen, joints_list, states, timestamp, confs=confs_list,
++                            box_confs=None if box_confs is None else list(box_confs))
+     fallen_reports = tracker.aftermath() if hasattr(tracker, "aftermath") else {}
+     for box, joints, state, track in zip(boxes, joints_list, states, tracks):
++        if track is None:
++            continue  # a low-confidence box that matched nobody: not a person yet
+         if hasattr(track, "box") and not np.allclose(tuple(map(float, box)), track.box):
+             continue  # a second box of the same person: the tracker kept the other one
+         is_fallen = state == "fallen"
+@@ -271,7 +280,7 @@ def annotate(frame, result, tracker, timestamp=None):
+         for point in joints[visible]:
+             cv2.circle(frame, tuple(map(int, point)), 3, color, -1, cv2.LINE_AA)
+     leader = tracker.leader()
+-    people = len({id(track) for track in tracks})
++    people = len({id(track) for track in tracks if track is not None})
+     return tracker.confirmed_ids(), (leader.streak if leader else 0), (leader.id if leader else 0), people
+ 
+ def local_weights():
+diff --git a/app_modules/fallanalysis.py b/app_modules/fallanalysis.py
+index cc767cf..95d3de3 100644
+--- a/app_modules/fallanalysis.py
++++ b/app_modules/fallanalysis.py
+@@ -127,6 +127,18 @@ class PoseHistory:
+     def __len__(self) -> int:
+         return len(self._samples)
+ 
++    def merged(self, other: "PoseHistory") -> "PoseHistory":
++        """A new history with both histories' samples in time order (one per time;
++        this one's wins), e.g. one person who was briefly tracked under two IDs."""
++        out = PoseHistory(self.seconds)
++        by_time = {s.t: s for s in other._samples}
++        by_time.update({s.t: s for s in self._samples})
++        for t in sorted(by_time):
++            out._samples.append(by_time[t])
++        if out._samples:
++            out.trim(out._samples[-1].t)
++        return out
++
+     @property
+     def samples(self) -> list[PoseSample]:
+         return list(self._samples)
+diff --git a/app_modules/tracking.py b/app_modules/tracking.py
+index 49e338d..5220cd5 100644
+--- a/app_modules/tracking.py
++++ b/app_modules/tracking.py
+@@ -11,7 +11,8 @@ TRACK_MIN_IOU = 0.2           # box overlap that links a detection to a known pe
+ TRACK_MAX_CENTER_SHIFT = 0.35  # or: an anchor (box centre, floor point or hip centre) moved
+                                # less than this share of the larger box diagonal (a falling
+                                # person's box changes shape, so overlap alone is weak)
+-TRACK_MAX_MISSES = 15         # frames a person may go undetected before their ID is dropped
++TRACK_MAX_MISSES = 30         # frames a person may go undetected before their ID is dropped
++                              # (2 s at 15 fps: a fallen person briefly hidden keeps their ID)
+ ALERT_HOLD_MISSES = 3         # a confirmed person stays confirmed through this many missed frames
+ WATCH_UNCONFIRMED_EXPIRE_S = 2.0  # a post-fall watch with no recovery ends after this long
+                                   # unconfirmed ("Posture cleared"), matching END_GRACE_S, so
+@@ -38,6 +39,18 @@ POSE_MATCH_TORSOS = 0.5       # visible joints this close to the remembered ones
+ POSE_MIN_JOINTS = 4           # ...judged on at least this many joints, whatever the box shape
+ STAND_BOX_TORSOS = 3.6        # a standing person's box is about this many torso lengths tall
+ 
++# Occlusion-tolerant association -------------------------------------------------
++BOX_EMA_ALPHA = 0.5           # smoothed box (x1, y1, x2, y2), an extra matching view that
++                              # damps a one-frame contraction (posture uses the raw box)
++TRACK_MIN_IOMIN = 0.8         # fallback: a box this much inside the track's box (or vice versa),
++POSE_VETO_TORSOS = 1.0        # ...unless their shared joints are further apart than this,
++                              # one-to-one only, keeps the ID when IoU fails on a shrunk box
++# Spatial fall zones: a confirmed fall marks its place; a NEW ID that confirms a fall
++# there while the original person is not seen is the same person (an ID switch):
++# it takes over the original ID and its fall, so no second fall or alert starts.
++FALL_ZONE_RADIUS = 1.5        # zone radius in widths of the fallen person's box
++FALL_ZONE_COOLDOWN_S = 20.0   # a zone lasts this long after its person was last seen
++
+ 
+ def box_iou(a, b) -> float:
+     """Intersection over union of two xyxy boxes."""
+@@ -96,7 +109,8 @@ def same_person_duplicates(boxes, joints) -> dict[int, int]:
+     order = sorted(range(len(boxes)), key=lambda i: (
+         -(int(np.isfinite(joints[i]).all(axis=1).sum()) if joints[i] is not None else -1),
+         -(boxes[i][2] - boxes[i][0]) * (boxes[i][3] - boxes[i][1])))
+-    kept, dropped = [], {}
++    kept: list[int] = []
++    dropped: dict[int, int] = {}
+     for i in order:
+         for k in kept:
+             a, b = joints[i], joints[k]
+@@ -135,7 +149,8 @@ class Track:
+     """One person followed across frames, with their own fallen-frame streak
+     and the last few seconds of their poses (for fall analysis)."""
+     __slots__ = ("id", "box", "streak", "misses", "history", "watch", "helping", "unconfirmed_since",
+-                 "hits", "vx", "vy", "last_t", "hip", "stand_h", "floor_y", "joints", "joint_t", "partial")
++                 "hits", "vx", "vy", "last_t", "hip", "stand_h", "floor_y", "joints", "joint_t", "partial",
++                 "smooth_box", "born_box")
+ 
+     def __init__(self, track_id: int, box):
+         self.id = track_id
+@@ -155,6 +170,8 @@ class Track:
+         self.joints = np.full((17, 2), np.nan, dtype=np.float32)  # where each joint was last seen
+         self.joint_t = np.full(17, -np.inf)                       # ...and when
+         self.partial = False   # this frame showed too little of the body to judge the posture
++        self.smooth_box = self.box  # EMA of the matched boxes (matching only)
++        self.born_box = self.box    # where this ID first appeared
+ 
+     def observe(self, box, hip, standing: bool, t: float, joints=None) -> None:
+         """Record a matched detection: velocity, anchors, standing height, floor,
+@@ -169,6 +186,7 @@ class Track:
+             self.vx += VELOCITY_ALPHA * ((nx - ox) / dt - self.vx)
+             self.vy += VELOCITY_ALPHA * ((ny - oy) / dt - self.vy)
+         self.box, self.last_t, self.hip = box, t, hip
++        self.smooth_box = tuple(s + BOX_EMA_ALPHA * (b - s) for s, b in zip(self.smooth_box, box))
+         self.hits += 1
+         self.floor_y = box[3] if self.floor_y is None else max(self.floor_y, box[3])
+         if standing:
+@@ -213,6 +231,26 @@ class Track:
+         return self.streak >= CONSECUTIVE_FRAMES and self.misses <= ALERT_HOLD_MISSES
+ 
+ 
++class FallZone:
++    """Where a confirmed fall happened, for spotting an ID switch at that place."""
++    __slots__ = ("owner", "cx", "cy", "radius", "last_seen")
++
++    def __init__(self, owner: Track, t: float):
++        self.owner = owner
++        self.cx = self.cy = self.radius = 0.0
++        self.last_seen = t
++        self.refresh(t)
++
++    def refresh(self, t: float) -> None:
++        box = self.owner.box
++        (self.cx, self.cy), self.radius = box_center(box), FALL_ZONE_RADIUS * max(box[2] - box[0], 1.0)
++        self.last_seen = t
++
++    def contains(self, box) -> bool:
++        x, y = box_center(box)
++        return float(np.hypot(x - self.cx, y - self.cy)) <= self.radius
++
++
+ class PersonTracker:
+     """Lightweight per-person tracker in pure NumPy (no extra packages, same on
+     Windows and macOS). Worker thread only; one instance per camera session.
+@@ -228,9 +266,14 @@ class PersonTracker:
+         self.tracks: list[Track] = []
+         self._next_id = 1
+         self._frame = 0  # frame count, the clock when no timestamps are given
++        self.zones: list[FallZone] = []  # places of confirmed falls (ID-switch guard)
+ 
+-    def update(self, boxes, fallen, keypoints=None, states=None, timestamp=None, confs=None) -> list[Track]:
++    def update(self, boxes, fallen, keypoints=None, states=None, timestamp=None, confs=None,
++               box_confs=None) -> list[Track | None]:
+         """Match this frame's detections; return the Track for each detection.
++        With `box_confs` (the model's confidence per box), a box below
++        DET_CONF_NEW_TRACK may update a person already tracked but never starts a
++        new one: its entry is None.
+         With a timestamp (time.monotonic()), each matched person's keypoints and
+         posture state are also added to their pose history. `confs` (optional,
+         per detection: 17 keypoint confidences or None) hides low-confidence
+@@ -259,7 +302,8 @@ class PersonTracker:
+         for ti, track in enumerate(self.tracks):
+             dx, dy = track.predicted_shift(now)
+             hip_pred = None if track.hip is None else track.hip + np.array([dx, dy], dtype=np.float32)
+-            views.append(((track.box, track.hip), (shifted(track.box, dx, dy), hip_pred)))
++            views.append(((track.box, track.hip), (shifted(track.box, dx, dy), hip_pred),
++                          (track.smooth_box, track.hip)))
+             for di in active:
+                 found = [d for d in (track.pose_distance(masked[di], now),
+                                      track.pose_distance(masked[di], now, dx, dy)) if d is not None]
+@@ -297,14 +341,35 @@ class PersonTracker:
+             if len(dis) == 1 and sum(dis[0] in other for other in options.values()) == 1:
+                 used_tracks.add(ti)
+                 assigned[dis[0]] = self.tracks[ti]
++        # Containment fallback: a box that shrank (or grew) inside the track's box,
++        # where IoU is low because the areas differ. One-to-one, and not when the
++        # joints they share say it is someone else.
++        def joints_allow(ti, di) -> bool:
++            distance = pose[ti, di]
++            return distance is None or distance <= POSE_VETO_TORSOS
++        options = {}
++        for ti, track in enumerate(self.tracks):
++            if ti in used_tracks:
++                continue
++            options[ti] = [di for di in active if assigned[di] is None and joints_allow(ti, di)
++                           and max(containment(view, boxes[di]) for view in (track.box, track.smooth_box)) >= TRACK_MIN_IOMIN]
++        for ti, dis in options.items():
++            if len(dis) == 1 and sum(dis[0] in other for other in options.values()) == 1:
++                used_tracks.add(ti)
++                assigned[dis[0]] = self.tracks[ti]
+         for di in active:
+             box = boxes[di]
+-            track = assigned[di]
+-            if track is None:
++            matched = assigned[di]
++            if matched is None and box_confs is not None and di < len(box_confs) \
++                    and float(box_confs[di]) < DET_CONF_NEW_TRACK:
++                continue  # low confidence: may continue someone, never starts a new person
++            if matched is None:
+                 track = Track(self._next_id, box)  # a new ID never inherits a watch
+                 self._next_id += 1
+                 self.tracks.append(track)
+                 assigned[di] = track
++            else:
++                track = matched
+             state = states[di] if states is not None else ("fallen" if fallen[di] else "standing")
+             # Too little of the body to judge (legs hidden, torso not upright): the
+             # streak is kept, as for a missed frame, instead of reset by "standing".
+@@ -335,6 +400,7 @@ class PersonTracker:
+         self.tracks = [track for track in self.tracks if track.misses <= TRACK_MAX_MISSES]
+         if timestamp is not None:
+             self._update_watches(timestamp, seen)
++            self._update_zones(timestamp, seen)
+         return assigned
+ 
+     @staticmethod
+@@ -354,7 +420,9 @@ class PersonTracker:
+                       for track in self.tracks
+                       if id(track) in seen and track.hits >= MIN_TRACK_HITS  # no transient detections
+                       and track.history.latest is not None and track.history.latest.t == t]
+-        for track in self.tracks:
++        for track in list(self.tracks):  # _continue_fall() may remove a track
++            if track not in self.tracks:
++                continue
+             # A fall whose posture cleared without the person getting up ends once
+             # unconfirmed for WATCH_UNCONFIRMED_EXPIRE_S (the fall log ends it after
+             # END_GRACE_S): otherwise their next fall would reuse this watch and
+@@ -362,26 +430,84 @@ class PersonTracker:
+             if track.confirmed:
+                 track.unconfirmed_since = None
+             elif track.watch is not None and track.watch.recovered_at is None:
+-                if track.unconfirmed_since is None:
+-                    track.unconfirmed_since = t
+-                if t - track.unconfirmed_since >= WATCH_UNCONFIRMED_EXPIRE_S:
++                if track.unconfirmed_since is None and id(track) in seen:
++                    track.unconfirmed_since = t  # posture cleared while seen (not merely hidden)
++                if track.unconfirmed_since is not None and t - track.unconfirmed_since >= WATCH_UNCONFIRMED_EXPIRE_S:
+                     track.watch = None
+                     track.unconfirmed_since = None
+                     continue
+-            if track.confirmed and (track.watch is None or track.watch.recovered_at is not None):
+-                track.watch = PostFallWatch(t, track.history)
++            if track.confirmed and track.watch is None and self._continue_fall(track, t, seen):
++                watch = track.watch  # taken over from the same person's earlier ID
++                if watch is None:
++                    continue
++                watch.update(t, track.history, id(track) in seen)
++            elif track.confirmed and (track.watch is None or track.watch.recovered_at is not None):
++                watch = track.watch = PostFallWatch(t, track.history)
++                self.zones = [z for z in self.zones if z.owner is not track] + [FallZone(track, t)]
+             elif track.watch is not None:
+-                track.watch.update(t, track.history, id(track) in seen)
+-                if track.watch.expired(t):
++                watch = track.watch
++                watch.update(t, track.history, id(track) in seen)
++                if watch.expired(t):
+                     track.watch = None
+                     continue
+             else:
+                 continue
+             # People around them: everyone else seen in this frame
+-            track.watch.update_bystanders(t, track.box, [o for o in others_all if o[0] != track.id])
+-            if track.watch.type_final and not track.watch.announced:
+-                track.watch.announced = True  # once per fall: what was decided, and why
+-                print(watch_summary(track.id, track.watch), file=sys.stderr, flush=True)
++            watch.update_bystanders(t, track.box, [o for o in others_all if o[0] != track.id])
++            if watch.type_final and not watch.announced:
++                watch.announced = True  # once per fall: what was decided, and why
++                print(watch_summary(track.id, watch), file=sys.stderr, flush=True)
++
++    def _continue_fall(self, track: Track, t: float, seen: set) -> bool:
++        """A new confirmation inside the zone of someone else's ongoing fall, while
++        that person is not seen: an ID switch, not a second fall. The track takes
++        over their ID, fall watch and pose history (no new fall, no new alert).
++
++        Guards for other people: the original must be unseen, the new ID must
++        have appeared inside the zone, and of everyone lost recently the original
++        must be the one who vanished nearest to where it appeared (if another
++        person vanished nearer, the new ID is more likely them)."""
++        born = box_center(track.born_box)
++
++        def distance(other: Track) -> float:
++            x, y = box_center(other.box)
++            return float(np.hypot(x - born[0], y - born[1]))
++        lost = [other for other in self.tracks if other is not track and id(other) not in seen
++                and other.last_t is not None and t - other.last_t <= FALL_ZONE_COOLDOWN_S]
++        for zone in self.zones:
++            owner = zone.owner
++            if owner is track or id(owner) in seen or owner.watch is None \
++                    or not zone.contains(track.box) or not zone.contains(track.born_box):
++                continue
++            if any(distance(other) < distance(owner) for other in lost if other is not owner):
++                continue
++            print(f"[tracking] #{track.id} is #{owner.id} again (same place, ID switch): "
++                  "continuing their fall", file=sys.stderr, flush=True)
++            track.id, track.watch = owner.id, owner.watch
++            track.history = owner.history.merged(track.history)
++            track.hits += owner.hits
++            track.stand_h = owner.stand_h or track.stand_h
++            owner.watch = None
++            if owner in self.tracks:
++                self.tracks.remove(owner)
++            zone.owner = track
++            zone.refresh(t)
++            return True
++        return False
++
++    def _update_zones(self, t: float, seen: set) -> None:
++        """Keep zones of ongoing falls; drop them after recovery, a cleared
++        posture, or FALL_ZONE_COOLDOWN_S without seeing their person."""
++        kept = []
++        for zone in self.zones:
++            watch = zone.owner.watch
++            if watch is None or watch.recovered_at is not None:
++                continue
++            if id(zone.owner) in seen:
++                zone.refresh(t)
++            if t - zone.last_seen <= FALL_ZONE_COOLDOWN_S:
++                kept.append(zone)
++        self.zones = kept
+ 
+     def helper_ids(self) -> set[int]:
+         """IDs of people near someone who fell, who came over standing."""
+diff --git a/docs/PROJECT_GUIDE.md b/docs/PROJECT_GUIDE.md
+index 9cb1b8e..68c7a3d 100644
+--- a/docs/PROJECT_GUIDE.md
++++ b/docs/PROJECT_GUIDE.md
+@@ -34,7 +34,7 @@ The tracker compares old and new rectangles. A pair qualifies if their overlap d
+ 
+ > **Count it aloud.** For #2, fall-like, fall-like, missed, fall-like, fall-like, fall-like gives 1, 2, 2, 3, 4, 5. The missed frame pauses the count. A matched standing or too-close observation resets it. Five observations have no fixed duration in seconds.
+ 
+-A confirmed track stays confirmed through three missed frames. The tracker retains its ID and count through 15 misses and drops them on miss 16. A nearby bystander who kneels with an upright torso can be labelled “Helping” and have their fall count suppressed. A helper who ends up lying down can still trigger a fall.
++A confirmed track stays confirmed through three missed frames. The tracker retains its ID and count through 30 misses and drops them on miss 31. A new ID that confirms a fall at the place where someone is already down, while that person is hidden, takes back their ID and fall. A nearby bystander who kneels with an upright torso can be labelled “Helping” and have their fall count suppressed. A helper who ends up lying down can still trigger a fall.
+ 
+ ## How the app describes the fall
+ 
+diff --git a/tests/test_occlusion_tracking.py b/tests/test_occlusion_tracking.py
+new file mode 100644
+index 0000000..fa3d2e9
+--- /dev/null
++++ b/tests/test_occlusion_tracking.py
+@@ -0,0 +1,228 @@
++"""Occlusion-tolerant tracking after a fall: a box that shrinks inside its old
++bounds keeps its ID, low-confidence boxes continue but never start a person,
++tracks survive a short disappearance, and an ID switch at the place of a
++confirmed fall continues that fall instead of starting a second one (no
++duplicate alert, since alerts are per person ID).
++
++Run from the project folder:
++    Windows  .venv\\Scripts\\python.exe -m unittest discover -s tests -v
++    macOS    .venv/bin/python -m unittest discover -s tests -v
++"""
++import sys
++import unittest
++from pathlib import Path
++
++import numpy as np
++
++TESTS_DIR = Path(__file__).resolve().parent
++sys.path.insert(0, str(TESTS_DIR.parent))
++sys.path.insert(0, str(TESTS_DIR))
++
++from app_modules.common import CONSECUTIVE_FRAMES, DET_CONF_MIN, DET_CONF_NEW_TRACK, posture_state  # noqa: E402
++from app_modules.tracking import (BOX_EMA_ALPHA, FALL_ZONE_COOLDOWN_S, TRACK_MAX_MISSES,  # noqa: E402
++                                  PersonTracker, anchor_shift, box_iou, containment)
++from test_fall_analysis import FPS, H, W, box_of, lying, standing  # noqa: E402
++
++S = 90
++LYING = (300.0, 560.0, 700.0, 650.0)  # a person lying on the floor (bare box)
++
++
++def shrink_from_bottom(box, area_kept):
++    """The box with its bottom edge raised: legs hidden, `area_kept` of the area left."""
++    x1, y1, x2, y2 = box
++    return (x1, y1, x2, y1 + (y2 - y1) * area_kept)
++
++
++def fall_confirmed(tracker, box=LYING, t=1000.0, frames=CONSECUTIVE_FRAMES + 10, step=1 / FPS):
++    for _ in range(frames):
++        tracker.update([box], [True], timestamp=t)
++        t += step
++    return t
++
++
++class ShrinkingBoxTest(unittest.TestCase):
++    def test_box_shrinking_50_and_60_percent_keeps_the_id(self):
++        """The full-body box drops to 50 % / 40 % of its area inside its old bounds."""
++        k = standing(400, 650, S)
++        full = tuple(map(float, box_of(k, S)))
++        for kept in (0.5, 0.4):
++            with self.subTest(area_kept=kept):
++                tracker = PersonTracker()
++                for i in range(5):
++                    tracker.update([full], [False], timestamp=1000 + i / FPS)
++                small = shrink_from_bottom(full, kept)
++                self.assertGreaterEqual(containment(full, small), 0.99)
++                track = tracker.update([small], [False], timestamp=1000 + 5 / FPS)[0]
++                self.assertEqual(track.id, 1)
++                track = tracker.update([full], [False], timestamp=1000 + 6 / FPS)[0]
++                self.assertEqual((track.id, len(tracker.tracks)), (1, 1))
++
++    def test_severe_shrink_uses_the_containment_fallback(self):
++        """Down to 15 % of the area: IoU and the anchors both fail; the box is
++        still fully inside the old one, so the containment fallback keeps the ID."""
++        full = (400.0, 200.0, 520.0, 650.0)
++        small = (400.0, 200.0, 520.0, 267.5)
++        self.assertLess(box_iou(full, small), 0.2)
++        self.assertGreater(anchor_shift(full, None, small, None), 0.35)
++        tracker = PersonTracker()
++        for i in range(5):
++            tracker.update([full], [False], timestamp=1000 + i / FPS)
++        self.assertEqual(tracker.update([small], [False], timestamp=1000 + 5 / FPS)[0].id, 1)
++
++    def test_containment_fallback_is_one_to_one(self):
++        """Two small boxes inside one old box: ambiguous, so neither is forced onto it."""
++        full = (400.0, 200.0, 520.0, 650.0)
++        tracker = PersonTracker()
++        for i in range(5):
++            tracker.update([full], [False], timestamp=1000 + i / FPS)
++        tracks = tracker.update([(400.0, 200.0, 455.0, 260.0), (465.0, 200.0, 520.0, 260.0)], [False, False],
++                                timestamp=1000 + 5 / FPS)
++        self.assertNotIn(1, [t.id for t in tracks])
++
++    def test_smoothed_box_damps_a_one_frame_contraction(self):
++        full = (400.0, 200.0, 520.0, 650.0)
++        tracker = PersonTracker()
++        tracker.update([full], [False], timestamp=1000.0)
++        small = shrink_from_bottom(full, 0.5)
++        track = tracker.update([small], [False], timestamp=1000 + 1 / FPS)[0]
++        self.assertEqual(track.box, small)  # posture and drawing use the detector's box as it is
++        expected_bottom = full[3] + BOX_EMA_ALPHA * (small[3] - full[3])
++        self.assertAlmostEqual(track.smooth_box[3], expected_bottom)
++
++
++class ConfidenceHysteresisTest(unittest.TestCase):
++    def test_low_confidence_box_continues_but_never_starts_a_person(self):
++        low = (DET_CONF_MIN + DET_CONF_NEW_TRACK) / 2
++        tracker = PersonTracker()
++        self.assertEqual(tracker.update([LYING], [True], timestamp=1000.0, box_confs=[low]), [None])
++        self.assertEqual(tracker.tracks, [])
++        first = tracker.update([LYING], [True], timestamp=1000.1, box_confs=[DET_CONF_NEW_TRACK])[0]
++        again = tracker.update([LYING], [True], timestamp=1000.2, box_confs=[low])[0]
++        self.assertIs(again, first)  # a partly hidden, less certain box keeps the person
++        self.assertEqual(again.streak, 2)
++        stray = tracker.update([LYING, (1000.0, 100.0, 1060.0, 300.0)], [True, False], timestamp=1000.3,
++                               box_confs=[low, low])
++        self.assertIs(stray[0], first)
++        self.assertIsNone(stray[1])
++        self.assertEqual(len(tracker.tracks), 1)
++
++    def test_without_confidences_every_box_may_start_a_person(self):
++        self.assertIsNotNone(PersonTracker().update([LYING], [True], timestamp=1000.0)[0])
++
++
++class PersistenceTest(unittest.TestCase):
++    def test_hidden_fallen_person_keeps_id_and_fall(self):
++        """Hidden for 2.5 s at 10 fps (25 frames, under TRACK_MAX_MISSES). The fall
++        is not ended by the posture-cleared timer: they were hidden, not seen up."""
++        tracker = PersonTracker()
++        t = fall_confirmed(tracker, step=0.1)
++        watch = tracker.tracks[0].watch
++        for _ in range(25):
++            tracker.update([], [], timestamp=t)
++            t += 0.1
++        track = tracker.update([LYING], [True], timestamp=t)[0]
++        self.assertEqual(track.id, 1)
++        self.assertIs(track.watch, watch)
++
++    def test_track_dropped_after_max_misses(self):
++        tracker = PersonTracker()
++        t = fall_confirmed(tracker)
++        for _ in range(TRACK_MAX_MISSES + 1):
++            tracker.update([], [], timestamp=t)
++            t += 1 / FPS
++        self.assertEqual(tracker.tracks, [])
++
++
++def jumped(box, dx):
++    """The same person's box after the detector jumped `dx` px sideways (fails
++    IoU, containment, anchors and the widened gate: a forced ID switch)."""
++    return (box[0] + dx, box[1], box[2] + dx, box[3])
++
++
++class FallZoneTest(unittest.TestCase):
++    def test_id_switch_at_a_confirmed_fall_continues_that_fall(self):
++        tracker = PersonTracker()
++        t = fall_confirmed(tracker)
++        original = tracker.tracks[0]
++        watch = original.watch
++        seen_ids, watched_ids = set(), set()
++        for _ in range(3 * FPS):
++            tracks = tracker.update([jumped(LYING, 300)], [True], timestamp=t)
++            t += 1 / FPS
++            seen_ids |= set(tracker.confirmed_ids())
++            watched_ids |= set(tracker.aftermath())
++        self.assertEqual(seen_ids, {1})      # never a second confirmed person...
++        self.assertEqual(watched_ids, {1})   # ...nor a second fall (alerts are per person ID)
++        self.assertEqual([tr.id for tr in tracker.tracks], [1])
++        self.assertIs(tracks[0].watch, watch)  # the same fall continues (time down, stillness)
++        self.assertIsNot(tracks[0], original)
++
++    def test_two_people_falling_side_by_side_are_two_falls(self):
++        """The original person is still seen: a fall next to them is someone else."""
++        tracker = PersonTracker()
++        t = 1000.0
++        for _ in range(CONSECUTIVE_FRAMES + 10):
++            tracker.update([LYING, jumped(LYING, 450)], [True, True], timestamp=t)
++            t += 1 / FPS
++        self.assertEqual(sorted(tracker.aftermath()), [1, 2])
++        self.assertIsNot(tracker.tracks[0].watch, tracker.tracks[1].watch)
++
++    def test_someone_who_walks_in_and_falls_there_is_a_second_fall(self):
++        """B appears far away, walks towards the hidden fallen person A and falls
++        within A's zone. B's walking track vanished nearer to where the lying box
++        appeared than A did, so it is B (a new person and a new fall), not A."""
++        tracker = PersonTracker()
++        t = fall_confirmed(tracker)
++        b_standing = (1100.0, 300.0, 1160.0, 650.0)
++        for i in range(10):  # B walks in standing (A hidden behind B, not detected)
++            box = jumped(b_standing, -50.0 * i)
++            tracker.update([box], [False], timestamp=t)
++            t += 1 / FPS
++        for _ in range(CONSECUTIVE_FRAMES + 5):
++            tracker.update([jumped(LYING, 450)], [True], timestamp=t)
++            t += 1 / FPS
++        self.assertNotIn(1, tracker.confirmed_ids())   # A is not seen: B is not given A's ID
++        self.assertEqual(len(tracker.aftermath()), 2)  # A's fall and B's own fall
++
++    def test_zone_ends_when_the_person_gets_up(self):
++        tracker = PersonTracker()
++        t = fall_confirmed(tracker)
++        self.assertEqual(len(tracker.zones), 1)
++        standing_box = (450.0, 300.0, 550.0, 650.0)
++        for _ in range(2 * FPS):  # standing for 2 s (no joints: the rise cannot be checked)
++            tracker.update([standing_box], [False], timestamp=t)
++            t += 1 / FPS
++        self.assertEqual(tracker.zones, [])
++
++    def test_zone_cooldown(self):
++        tracker = PersonTracker()
++        t = fall_confirmed(tracker)
++        for _ in range(int((FALL_ZONE_COOLDOWN_S + 1) * FPS)):
++            tracker.update([], [], timestamp=t)
++            t += 1 / FPS
++        self.assertEqual(tracker.zones, [])
++
++
++class PartlyVisibleFallKeepsOneIdTest(unittest.TestCase):
++    def test_full_body_then_shrunk_detector_box_with_joints(self):
++        """With joints: the detector's box shrinks to the visible joints after the
++        fall (legs hidden) on alternate frames; one ID, one fall throughout."""
++        tracker, rng, ids = PersonTracker(), np.random.default_rng(0), set()
++        up, down = standing(400, 650, S), lying(400, 650, S)
++        for i in range(10 * FPS):
++            t = i / FPS
++            f = min(max((t - 2) / 0.5, 0), 1) ** 2
++            k = up * (1 - f) + down * f
++            if t > 3.5 and i % 2:
++                k = k.copy()
++                k[13:17] = 0
++            k = np.where(k > 0, k + rng.normal(0, 1.0, k.shape), 0).astype(np.float32)
++            box = box_of(k, S)
++            state = posture_state(box, k, W, H)
++            tracker.update([box], [state == "fallen"], [k], [state], 1000 + t, box_confs=[0.9])
++            ids |= set(tracker.aftermath())
++        self.assertEqual(ids, {1})
++
++
++if __name__ == "__main__":
++    unittest.main()
+diff --git a/tests/test_replay_harness.py b/tests/test_replay_harness.py
+index 48eb8f3..cde6fb6 100644
+--- a/tests/test_replay_harness.py
++++ b/tests/test_replay_harness.py
+@@ -156,8 +156,8 @@ def write_cache(path, frames, clip, fps=30.0):
+ 
+ def fall_clip(fps=30.0):
+     """Person A stands, falls at 2 s and lies still until 7 s. Person B stands far
+-    off (not nearby) and is missed for 1.5 s, so the tracker gives them a new ID
+-    (one ID switch). At 4 s a transient detection lasting 4 source frames (2
++    off (not nearby) and is missed for 3 s (more than TRACK_MAX_MISSES at 15 fps),
++    so the tracker gives them a new ID (one ID switch). At 4 s a transient detection lasting 4 source frames (2
+     replayed at 15 fps) appears standing next to A: a phantom bystander."""
+     up, down = standing(400, 650, S), lying(400, 650, S)
+     frames = []
+@@ -165,7 +165,7 @@ def fall_clip(fps=30.0):
+         t = i / fps
+         f = min(max((t - 2) / 0.5, 0), 1) ** 2
+         people = [blend(up, down, f)]
+-        if not 3.0 <= t < 4.5:
++        if not 3.0 <= t < 6.0:
+             people.append(standing(1100, 650, S))
+         if 4.0 <= t < 4.0 + 4 / fps:
+             people.append(standing(670, 650, S))
+diff --git a/tools/extract_poses.py b/tools/extract_poses.py
+index 0e29306..1702832 100644
+--- a/tools/extract_poses.py
++++ b/tools/extract_poses.py
+@@ -16,8 +16,8 @@ Usage (from the repository root):
+ Caches go to runtime/cache/poses/ (Git-ignored), mirroring any sub-folders of a
+ given folder; an existing cache is kept unless --force is given. The model runs
+ on the CPU with Ultralytics' default confidence (0.25) and image size unless
+---conf or --imgsz is given. That keeps more boxes than the app's DET_CONF_MIN
+-(0.45); tools/replay.py applies the app's gate (--det-conf), so one cache can
++--conf or --imgsz is given. That equals the app's DET_CONF_MIN (0.25);
++tools/replay.py applies the app's gates (--det-conf), so one cache can
+ be replayed at any gate.
+ 
+ Cache layout (.npz, no pickled objects; D = detections in the whole clip):
+diff --git a/tools/replay.py b/tools/replay.py
+index 8344c71..d89f15b 100644
+--- a/tools/replay.py
++++ b/tools/replay.py
+@@ -17,8 +17,10 @@ clip, expected_label, expected_people), --expected-label and
+ --expected-people (defaults for clips without labels), --label-from-name
+ (URFD names: "fall-..." -> fall, "adl-..." -> adl), --det-conf (drop
+ detections below this box confidence before replay; default DET_CONF_MIN, as
+-the live app; 0 keeps every cached detection) and --quiet (hide the per-fall
+-[analysis] lines). Cached keypoint confidences go to the tracker, as live.
++the live app, and the tracker gets the box confidences so only boxes of at
++least DET_CONF_NEW_TRACK start a new person, as live; 0 keeps every cached
++detection and turns that off) and --quiet (hide the per-fall [analysis] lines).
++Cached keypoint confidences go to the tracker, as live.
+ 
+ Columns (the person-fall columns describe the FIRST fall confirmed in the clip):
+     clip, expected_label, expected_people  labels (blank when not given)
+@@ -146,8 +148,9 @@ def replay_clip(cache: dict, fps: float | None = DEFAULT_FPS, expected_label: st
+         joints_list = list(keypoints)
+         states = [posture_state(box, joints, width, height) for box, joints in zip(boxes, joints_list)]
+         tracks = tracker.update(boxes, [state == "fallen" for state in states], joints_list, states,
+-                                TIME_OFFSET_S + float(cache["timestamps"][i]), confs=list(keypoint_conf))
+-        for track in {id(t): t for t in tracks}.values():  # two boxes of one person count once
++                                TIME_OFFSET_S + float(cache["timestamps"][i]), confs=list(keypoint_conf),
++                                box_confs=list(box_conf[keep]) if det_conf else None)
++        for track in {id(t): t for t in tracks if t is not None}.values():  # one person counts once
+             hits[track.id] = hits.get(track.id, 0) + 1
+         confirmed = confirmed or bool(tracker.confirmed_ids())
+         values = keypoint_conf[np.isfinite(keypoint_conf)]

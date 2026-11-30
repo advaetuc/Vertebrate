@@ -96,6 +96,14 @@ with a briefly missed frame when the match is unambiguous, and ignores person
 boxes the model is less than 45 % sure of. A person seen on fewer than three
 frames is never counted as someone nearby.
 
+When part of a fallen person is hidden (legs behind furniture or out of view),
+the model may box the whole body on some frames and only the visible joints on
+others, or both at once. Vertebrate treats two such boxes in one frame as one
+person, also recognises a person by where their visible joints are, and does
+not treat a lying person whose legs it cannot see as standing up — so the fall
+stays one person and one fall, labelled `Partly visible` on the frames where
+the posture cannot be judged.
+
 ## Quickstart · Windows 11 x64 or macOS
 
 Use **Python 3.12** and a webcam. From the repository directory:

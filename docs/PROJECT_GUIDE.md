@@ -30,7 +30,7 @@
 
 ### Next, follow the same person
 
-The tracker compares old and new rectangles. A pair qualifies if their overlap divided by their combined area (IoU) is at least 0.20, or the box centre, floor point or hip centre moves by at most 35% of the larger rectangle’s diagonal, compared at the last rectangle and at a short prediction that never sinks below the floor. It assigns the best overlap first, using that distance to break ties. A falling person with no match may take one unambiguous, similar-sized rectangle up to 55% away. IDs restart with the camera.
+The tracker compares old and new rectangles. A pair qualifies if their overlap divided by their combined area (IoU) is at least 0.20, or the box centre, floor point or hip centre moves by at most 35% of the larger rectangle’s diagonal, compared at the last rectangle and at a short prediction that never sinks below the floor. It assigns the best overlap first, using that distance to break ties. A falling person with no match may take one unambiguous, similar-sized rectangle up to 55% away. A person is also recognised by where their visible joints are, two rectangles of one partly hidden person in the same frame count as one, and a lying person whose legs are hidden is not counted as standing. IDs restart with the camera.
 
 > **Count it aloud.** For #2, fall-like, fall-like, missed, fall-like, fall-like, fall-like gives 1, 2, 2, 3, 4, 5. The missed frame pauses the count. A matched standing or too-close observation resets it. Five observations have no fixed duration in seconds.
 

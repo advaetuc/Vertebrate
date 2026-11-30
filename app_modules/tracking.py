@@ -1,7 +1,8 @@
 """Per-person tracking: follows each detected person so a fall is confirmed
 for ONE person, not across the whole scene. Pure NumPy, same on Windows and macOS."""
 from .common import *  # shared Qt imports, constants, and helpers
-from .fallanalysis import PoseHistory, PostFallWatch, joint_midpoint, torso_upright, visible_joints, watch_summary
+from .fallanalysis import (PoseHistory, PostFallWatch, joint_midpoint, torso_length, torso_upright, visible_joints,
+                           watch_summary)
 
 # Per-person tracking -------------------------------------------------------
 # Detections are linked to people from frame to frame so a fall is confirmed for
@@ -25,6 +26,17 @@ FALL_CENTER_SHIFT = 0.55      # widened anchor gate for a person who is falling 
 FALL_SIZE_TOLERANCE = 0.35    # ...if the new box's long side is within this share of their
                               # standing box height, and the match is one-to-one
 NOMINAL_FPS = 15.0            # frame clock when update() gets no timestamps
+
+# Partly visible people (legs hidden or out of view after a fall) ----------------
+# The pose model may then return a box around the whole body on some frames and
+# a box around only the visible joints on others, or both boxes in one frame.
+DUP_CONTAIN = 0.8             # a box this much inside another box of the same frame...
+DUP_KP_TORSOS = 0.25          # ...whose shared joints are this close (torso lengths) is the same person
+DUP_MIN_JOINTS = 3            # ...judged on at least this many joints visible in both
+JOINT_MEMORY_S = 1.0          # each track remembers where every joint was last seen this long
+POSE_MATCH_TORSOS = 0.5       # visible joints this close to the remembered ones = the same person,
+POSE_MIN_JOINTS = 4           # ...judged on at least this many joints, whatever the box shape
+STAND_BOX_TORSOS = 3.6        # a standing person's box is about this many torso lengths tall
 
 
 def box_iou(a, b) -> float:
@@ -66,6 +78,51 @@ def anchor_shift(box_a, hip_a, box_b, hip_b) -> float:
     return min(float(np.hypot(a[0] - b[0], a[1] - b[1])) for a, b in pairs) / diagonal
 
 
+def containment(a, b) -> float:
+    """Share of the smaller box that lies inside the other one."""
+    ix1, iy1 = max(a[0], b[0]), max(a[1], b[1])
+    ix2, iy2 = min(a[2], b[2]), min(a[3], b[3])
+    inter = max(0.0, ix2 - ix1) * max(0.0, iy2 - iy1)
+    smaller = min((a[2] - a[0]) * (a[3] - a[1]), (b[2] - b[0]) * (b[3] - b[1]))
+    return float(inter / smaller) if smaller > 0 else 0.0
+
+
+def same_person_duplicates(boxes, joints) -> dict[int, int]:
+    """{dropped detection: kept detection} for boxes in ONE frame that show the
+    same person: one box at least DUP_CONTAIN inside the other and their shared
+    joints within DUP_KP_TORSOS (a box around the whole body plus one around only
+    the visible joints). The detection with more visible joints is kept (then
+    the larger box). Needs joints: boxes alone could be two people."""
+    order = sorted(range(len(boxes)), key=lambda i: (
+        -(int(np.isfinite(joints[i]).all(axis=1).sum()) if joints[i] is not None else -1),
+        -(boxes[i][2] - boxes[i][0]) * (boxes[i][3] - boxes[i][1])))
+    kept, dropped = [], {}
+    for i in order:
+        for k in kept:
+            a, b = joints[i], joints[k]
+            if a is None or b is None or containment(boxes[i], boxes[k]) < DUP_CONTAIN:
+                continue
+            shared = np.isfinite(a).all(axis=1) & np.isfinite(b).all(axis=1)
+            scale = torso_length(b) or torso_length(a) or box_diagonal(boxes[k]) / 4.0
+            if shared.sum() >= DUP_MIN_JOINTS and \
+                    float(np.median(np.hypot(*(a[shared] - b[shared]).T))) / scale <= DUP_KP_TORSOS:
+                dropped[i] = k
+                break
+        else:
+            kept.append(i)
+    return dropped
+
+
+def posture_unjudged(joints, state: str) -> bool:
+    """A 'standing' result that could not really be judged: no hip-and-leg pair
+    is visible (so the wide-box rule is off) and the torso is not upright, as
+    for someone lying with their legs hidden. Such a frame is no evidence either
+    way, like a missed frame. Without joints the old rule applies (False)."""
+    if joints is None or state != "standing":
+        return False
+    return not lower_body_visible(joints) and not torso_upright(joints)
+
+
 def center_shift(a, b) -> float:
     """Distance between box centres, as a share of the larger box diagonal."""
     ax, ay = (a[0] + a[2]) / 2, (a[1] + a[3]) / 2
@@ -78,7 +135,7 @@ class Track:
     """One person followed across frames, with their own fallen-frame streak
     and the last few seconds of their poses (for fall analysis)."""
     __slots__ = ("id", "box", "streak", "misses", "history", "watch", "helping", "unconfirmed_since",
-                 "hits", "vx", "vy", "last_t", "hip", "stand_h", "floor_y")
+                 "hits", "vx", "vy", "last_t", "hip", "stand_h", "floor_y", "joints", "joint_t", "partial")
 
     def __init__(self, track_id: int, box):
         self.id = track_id
@@ -95,9 +152,17 @@ class Track:
         self.hip: np.ndarray | None = None  # last seen hip centre, pixels
         self.stand_h: float | None = None   # box height while standing (EMA), pixels
         self.floor_y: float | None = None   # lowest box bottom seen (largest image y), pixels
+        self.joints = np.full((17, 2), np.nan, dtype=np.float32)  # where each joint was last seen
+        self.joint_t = np.full(17, -np.inf)                       # ...and when
+        self.partial = False   # this frame showed too little of the body to judge the posture
 
-    def observe(self, box, hip, standing: bool, t: float) -> None:
-        """Record a matched detection: velocity, anchors, standing height, floor."""
+    def observe(self, box, hip, standing: bool, t: float, joints=None) -> None:
+        """Record a matched detection: velocity, anchors, standing height, floor,
+        and the joints it shows (NaN = not visible; the others are remembered)."""
+        if joints is not None:
+            seen = np.isfinite(joints).all(axis=1)
+            self.joints[seen] = joints[seen]
+            self.joint_t[seen] = t
         if self.last_t is not None and t > self.last_t:
             dt = t - self.last_t
             (ox, oy), (nx, ny) = box_center(self.box), box_center(box)
@@ -109,6 +174,28 @@ class Track:
         if standing:
             height = box[3] - box[1]
             self.stand_h = height if self.stand_h is None else self.stand_h + VELOCITY_ALPHA * (height - self.stand_h)
+
+    def scale(self) -> float | None:
+        """Torso length in pixels for comparing joints (history, then memory, then box)."""
+        scale = self.history.body_scale() or torso_length(self.joints)
+        if not scale and self.stand_h:
+            scale = self.stand_h / STAND_BOX_TORSOS
+        return scale
+
+    def pose_distance(self, joints, t: float, dx: float = 0.0, dy: float = 0.0) -> float | None:
+        """Median distance, in torso lengths, between the joints visible in this
+        detection and where this person's same joints were last seen (within
+        JOINT_MEMORY_S, moved by dx, dy). None with fewer than POSE_MIN_JOINTS
+        in common: a box around only the visible joints still matches."""
+        scale = self.scale()
+        if joints is None or not scale:
+            return None
+        recent = (t - self.joint_t <= JOINT_MEMORY_S) & np.isfinite(self.joints).all(axis=1)
+        shared = recent & np.isfinite(joints).all(axis=1)
+        if shared.sum() < POSE_MIN_JOINTS:
+            return None
+        moved = self.joints[shared] + np.array([dx, dy], dtype=np.float32)
+        return float(np.median(np.hypot(*(joints[shared] - moved).T))) / scale
 
     def predicted_shift(self, t: float) -> tuple[float, float]:
         """Where the person should be now: last velocity, at most PREDICT_MAX_S
@@ -159,24 +246,41 @@ class PersonTracker:
         def confs_of(di):
             return confs[di] if confs is not None and di < len(confs) else None
 
-        hips = [joint_midpoint(visible_joints(joints_of(di), confs_of(di)), HIPS) for di in range(len(boxes))]
-        # Each known person is compared at their last box and at their predicted box.
-        views = []
-        for track in self.tracks:
+        masked = [visible_joints(joints_of(di), confs_of(di)) if joints_of(di) is not None else None
+                  for di in range(len(boxes))]
+        hips = [joint_midpoint(m, HIPS) if m is not None else None for m in masked]
+        # The same person boxed twice in this frame (whole body + visible joints only)
+        # is one detection: the duplicate gets the same Track and changes nothing.
+        duplicate_of = same_person_duplicates(boxes, masked)
+        active = [di for di in range(len(boxes)) if di not in duplicate_of]
+        # Each known person is compared at their last box and at their predicted box,
+        # and by where their visible joints are (whatever the box shape).
+        views, pose = [], {}
+        for ti, track in enumerate(self.tracks):
             dx, dy = track.predicted_shift(now)
             hip_pred = None if track.hip is None else track.hip + np.array([dx, dy], dtype=np.float32)
             views.append(((track.box, track.hip), (shifted(track.box, dx, dy), hip_pred)))
+            for di in active:
+                found = [d for d in (track.pose_distance(masked[di], now),
+                                     track.pose_distance(masked[di], now, dx, dy)) if d is not None]
+                pose[ti, di] = min(found) if found else None
         gates = {}  # (track index, detection index) -> (best IoU, smallest anchor shift)
         for ti, track_views in enumerate(views):
-            for di, box in enumerate(boxes):
+            for di in active:
+                box = boxes[di]
                 gates[ti, di] = (max(box_iou(view_box, box) for view_box, _ in track_views),
                                  min(anchor_shift(view_box, view_hip, box, hips[di])
                                      for view_box, view_hip in track_views))
-        candidates = sorted((-iou, shift, ti, di) for (ti, di), (iou, shift) in gates.items()
-                            if iou >= TRACK_MIN_IOU or shift <= TRACK_MAX_CENTER_SHIFT)
+
+        def pose_ok(ti, di):
+            return pose[ti, di] is not None and pose[ti, di] <= POSE_MATCH_TORSOS
+        # Joint matches first (closest first), then best box overlap, then nearest anchor.
+        candidates = sorted((0 if pose_ok(ti, di) else 1, pose[ti, di] if pose_ok(ti, di) else 0.0, -iou, shift, ti, di)
+                            for (ti, di), (iou, shift) in gates.items()
+                            if pose_ok(ti, di) or iou >= TRACK_MIN_IOU or shift <= TRACK_MAX_CENTER_SHIFT)
         assigned: list[Track | None] = [None] * len(boxes)
         used_tracks = set()
-        for _neg_iou, _shift, ti, di in candidates:  # best overlap first, then nearest anchor
+        for *_order, ti, di in candidates:
             if ti in used_tracks or assigned[di] is not None:
                 continue
             used_tracks.add(ti)
@@ -187,13 +291,14 @@ class PersonTracker:
         for ti, track in enumerate(self.tracks):
             if ti in used_tracks or not (track.streak > 0 or track.watch is not None):
                 continue
-            options[ti] = [di for di, box in enumerate(boxes) if assigned[di] is None
-                           and gates[ti, di][1] <= FALL_CENTER_SHIFT and self._size_fits(track, box)]
+            options[ti] = [di for di in active if assigned[di] is None
+                           and gates[ti, di][1] <= FALL_CENTER_SHIFT and self._size_fits(track, boxes[di])]
         for ti, dis in options.items():
             if len(dis) == 1 and sum(dis[0] in other for other in options.values()) == 1:
                 used_tracks.add(ti)
                 assigned[dis[0]] = self.tracks[ti]
-        for di, box in enumerate(boxes):
+        for di in active:
+            box = boxes[di]
             track = assigned[di]
             if track is None:
                 track = Track(self._next_id, box)  # a new ID never inherits a watch
@@ -201,18 +306,26 @@ class PersonTracker:
                 self.tracks.append(track)
                 assigned[di] = track
             state = states[di] if states is not None else ("fallen" if fallen[di] else "standing")
-            track.observe(box, hips[di], state == "standing", now)
+            # Too little of the body to judge (legs hidden, torso not upright): the
+            # streak is kept, as for a missed frame, instead of reset by "standing".
+            joints = joints_of(di)  # as posture_state() saw them (no confidence gate)
+            track.partial = posture_unjudged(visible_joints(joints) if joints is not None else None, state)
+            if track.partial:
+                state = "partial"
+            track.observe(box, hips[di], state == "standing", now, masked[di])
             track.misses = 0
             # A helper kneeling or crouching beside someone who fell is not a new
             # fall -- but only while their torso stays upright: a helper who
             # collapses and ends up lying down is counted as usual.
-            joints = joints_of(di)
             track.helping = bool(fallen[di] and track.id in helpers and not track.confirmed
                                  and torso_upright(joints))
             counts = fallen[di] and not track.helping  # tentative tracks count at once
-            track.streak = min(track.streak + 1, CONSECUTIVE_FRAMES) if counts else 0
+            if not track.partial:
+                track.streak = min(track.streak + 1, CONSECUTIVE_FRAMES) if counts else 0
             if timestamp is not None:
                 track.history.append(timestamp, box, joints, state, confs_of(di))
+        for di, kept in duplicate_of.items():
+            assigned[di] = assigned[kept]
         seen = {id(track) for track in assigned}
         for track in self.tracks:
             if id(track) not in seen:
