@@ -28,24 +28,31 @@ falls. See [`CONTEXT.md`](CONTEXT.md) for architecture and agent rules and
 | Fall Engine v2 Phase 4 | Pure monotonic `priority_of()` (Check only on positive evidence; collapse Critical after 4 s still, chest after 8 s), `critical_basis`, `posture_now`, 1.5 s downgrade dwell in `PostFallWatch`, exhaustive monotonic safety test. Not committed; not yet run on macOS or a camera |
 | Fall Engine v2 Phase 5 | One caregiver message per person-fall: pure `notifypolicy.NotifyPlanner` (Critical at once or after 10 s for kinetics, Urgent at the siren or 30 s cap, Check / Recovered at the end, unknown on camera stop), `notification_embed()`, `MainWindow` wiring; old message kinds and `_start_pending` removed. Not committed; not yet run on macOS, a camera or Discord |
 | Partly visible after a fall | Same-person duplicate boxes merged, joint-based matching, unjudged posture keeps the streak (one fall stays one person and one fall). Not committed; not yet run on macOS or a camera |
+| Fall video | Rolling segments (deleted without a fall), recording extended until the fall ends, local H.264 compression under 8 MB, sent with the end-of-fall message or as a follow-up after urgent alerts, Fall video card with Clear video cache. Not committed; not yet run on macOS, a camera or Discord |
 | Automated checks | The original 48 tests and bytecode compilation passed on macOS. The new Fall Engine v2 tests passed only in a Linux sandbox with a stand-in for PySide6; after Phase 5 no Qt test module (`test_ui_*`, `test_frame_signal.py`, `test_notify_window.py`) has been run |
 
 ## Do these first
 
-1. Run `.venv/bin/python -m unittest discover -s tests -v` (145 tests; the synthetic matrix takes 1-2 minutes),
+1. Run `.venv/bin/python -m unittest discover -s tests -v` (160 tests; the synthetic matrix takes 1-2 minutes),
    `.venv/bin/python -m compileall -q app.py app_modules tests tools` and
    `git diff --check` on macOS, then commit Phases 0-5.
-2. Camera retest: person A stands fully in view, then falls (onto a mat); person
+2. Fall video on a real camera and a test Discord channel: fall (onto a mat),
+   lie still past the 30 s interval, get up. Expect one MP4 from about 5 s
+   before the fall to its end, under 8 MB, playing inline (check the
+   `[video] clip ...` line says `avc1`); a 30 s segment without a fall must be
+   deleted from `runtime/cache/recordings/`; try **Clear video cache**.
+3. Camera retest: person A stands fully in view, then falls (onto a mat); person
    B stands about two body lengths away. Check A's label
    (`FALL CONFIRMED (<pattern>)`), B's label (`- near #<A>`), the Cases card,
    the banner, the Fall log row (Priority, Type, After the fall, Help) and the
    Discord message. Keep the terminal's `[analysis] #…` line.
-3. Check whether GitHub has the latest `main` commits and push if needed.
+4. Check whether GitHub has the latest `main` commits and push if needed.
 
 ## Recent changes (newest first)
 
 | When | Change |
 |---|---|
+| 30 Nov | Fall video: new `app_modules/recorder.py` (`FallRecorder`, `compress_clip()`, `ClipMatcher`, `cache_size()`, `clear_cache()`); `CameraThread(recorder=)` feeds annotated frames; `DiscordNotifier.send(file_path=)` with `multipart_body()`, 413 fallback, `idle`; `video_embed()`; `MainWindow` Fall video card (toggle, interval, cache size, Clear video cache), `clip_ready` signal, end-of-fall messages wait for the video; `tests/test_fall_video.py` (15). |
 | 29 Nov | Partly visible fall fix (`tracking.py`): when the legs or head are hidden after a fall, a whole-body box and a visible-joints box of the same person no longer become two IDs (`same_person_duplicates()`), tracks also match on remembered joint positions, and a lying frame with hidden legs no longer resets the streak (`posture_unjudged()`, history state `partial`); `annotate()` counts a person once; replay counts hits once per frame; `tests/test_partial_view.py` (9). Synthetic repro: 14 of 16 runs gave 2-4 IDs / falls before, 0 after. |
 | 29 Nov | Fall Engine v2 Phase 5: one Discord message per person-fall. New pure `app_modules/notifypolicy.py` (`NotifyPlanner`, `NotifySnapshot`, `Notification`, `NOTIFY_CRITICAL_KINETIC_HOLD_S` 10 s, `NOTIFY_DOWN_CAP_S` 30 s); `caregivers.notification_embed()`; `MainWindow` steps one planner per person from `check_alarm()`, the fall end and `camera_finished()`; removed `_start_pending`, `_flush_start()` and the seven `notify_*` methods; dialog per-event boxes hidden; `tests/test_notify_policy.py` (19) and `tests/test_notify_window.py` (1). |
 | 29 Nov | Fall Engine v2 Phase 4: pure `priority_of()` with positive-evidence Check (unknown flags never benign), `COLLAPSE_STILL_S` 4.0 / `CHEST_STILL_S` 8.0 (the unreachable sudden-chest clause dropped, blueprint §7.3); `critical_basis()`; `posture_now`; `PRIORITY_DWELL_S` 1.5 s downgrade dwell; `moved_after_critical` only on purposeful movement; `tests/test_triage_v2.py` (19 tests) and two Phase 4 keys added to the Phase 2 report-keys test. |

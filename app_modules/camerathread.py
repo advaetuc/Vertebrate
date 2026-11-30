@@ -17,9 +17,12 @@ class CameraThread(QThread):
     stats_ready = Signal(float, float, int)
     error = Signal(str)
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, recorder=None):
         super().__init__(parent)
         self._frame_pending = threading.Event()
+        # Optional recorder.FallRecorder: gets every annotated frame (worker thread);
+        # it writes on its own thread and never makes detection wait.
+        self.recorder = recorder
 
     def frame_consumed(self):
         self._frame_pending.clear()
@@ -64,6 +67,12 @@ class CameraThread(QThread):
                     print(f"[performance] {meter.fps:.1f} fps · model {meter.inference_ms:.0f} ms · "
                           f"{HISTORY_SECONDS:.0f} s history = {meter.history_frames()} frames", file=sys.stderr, flush=True)
                 is_fallen = bool(confirmed)
+                if self.recorder is not None:
+                    try:
+                        self.recorder.feed(frame, frame_time, is_fallen, datetime.now())
+                    except Exception as exc:  # a recording problem must never stop detection
+                        print(f"[video] recording stopped: {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
+                        self.recorder = None
                 # The evidence count is shown by the sidebar meter, not drawn on the frame.
                 # At most ONE queued frame signal: a slow GUI cannot accumulate
                 # large image buffers. Inference/tracking still see every frame.
@@ -80,6 +89,12 @@ class CameraThread(QThread):
         finally:
             if capture is not None:
                 capture.release()  # Camera is released by its owning thread.
+            if self.recorder is not None:
+                try:
+                    self.recorder.close()  # keep and compress a recording with a fall, delete the rest
+                except Exception as exc:
+                    print(f"[video] closing the recording failed: {type(exc).__name__}: {exc}",
+                          file=sys.stderr, flush=True)
             summary = meter.session_summary(time.monotonic())
             if summary is not None:
                 path = write_performance_log(device_name(), started, summary, frame_size)

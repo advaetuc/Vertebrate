@@ -7,13 +7,15 @@ from .alarmring import AlarmRing
 from .alarmsound import AlarmSound
 from .camerathread import CameraThread
 from .caregivers import (
-    CaregiverDialog, DiscordNotifier, caregiver_config_problem, caregiver_embed, notification_embed,
+    CaregiverDialog, DiscordNotifier, caregiver_config_problem, caregiver_embed, notification_embed, video_embed,
 )
 from .casepanel import CasePanel
 from .diagnostics import DiagnosticsPopover
 from .fallanalysis import HISTORY_SECONDS, PRIORITY_STYLE
 from .falllog import FallLog
 from .notifypolicy import NotifyPlanner, NotifySnapshot
+from .recorder import (RECORD_INTERVAL_RANGE, RECORD_INTERVAL_S, RECORDINGS_DIR, ClipMatcher, FallRecorder,
+                       cache_size, clear_cache)
 from .falllogdialog import FallLogDialog
 from .focusrail import FocusRail
 from .locationfeed import LocationFeed
@@ -117,6 +119,10 @@ class _StatusBanner(QFrame):
 class MainWindow(QMainWindow):
     MIN_WIDTH = 960
     COMPACT_BREAKPOINT = 920
+    VIDEO_WAIT_EXTRA_S = 90  # an end-of-fall message waits at most interval + this for its video
+    # A finished fall video (recorder.FallRecorder.on_clip, emitted from its compressor
+    # thread; delivered queued to the GUI thread).
+    clip_ready = Signal(object)
 
     def __init__(self):
         super().__init__()
@@ -144,6 +150,16 @@ class MainWindow(QMainWindow):
         self.motion = MotionController(self)
         self.notifier = DiscordNotifier(self.settings, self)  # caregiver alerts (off until set up)
         self.notifier.result.connect(self.notification_result)
+        # Fall video (recorder.py): the recorder of the current or last camera session,
+        # end-of-fall messages waiting for their video, and clips still uploading.
+        self.recorder: FallRecorder | None = None
+        self._clip_matcher = ClipMatcher()
+        self._sending_clips: set[str] = set()
+        self._last_fall = {"people": set(), "location": None}
+        self.clip_ready.connect(self.on_clip_ready)
+        self.video_timer = QTimer(self)
+        self.video_timer.setInterval(1000)
+        self.video_timer.timeout.connect(self._release_expired_messages)
         self._last_notice = None  # time, delivery state, detail, and kind of the latest receipt
         self.setWindowTitle("Vertebrate · Fall Monitor")
         self.resize(1360, 860)
@@ -357,6 +373,7 @@ class MainWindow(QMainWindow):
 
         column.addWidget(self._build_alarm_card())
         column.addWidget(self._build_caregiver_card())
+        column.addWidget(self._build_video_card())
         column.addWidget(self._build_stats_card())
         column.addStretch()
         scroll.setWidget(inner)
@@ -429,6 +446,93 @@ class MainWindow(QMainWindow):
         layout.addWidget(self.care_receipt, alignment=Qt.AlignmentFlag.AlignLeft)
         layout.addWidget(self.care_button)
         return self.caregiver_card
+
+    def _build_video_card(self) -> QFrame:
+        self.video_card = _CollapsibleCard("Fall video")
+        layout = self.video_card.content
+        self.video_toggle = QCheckBox("Record and send fall video")
+        self.video_toggle.setAccessibleName("Record and send fall video")
+        self.video_toggle.setToolTip("Records in segments; keeps only those with a fall, compresses them and "
+                                     "sends them to Discord. Segments without a fall are deleted.")
+        self.video_toggle.setChecked(self._setting_bool("video/enabled", True))
+        self.video_toggle.toggled.connect(self._video_settings_changed)
+        layout.addWidget(self.video_toggle)
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        row.addWidget(make_label("Recording interval", 13))
+        self.video_interval = QSpinBox()
+        self.video_interval.setAccessibleName("Recording interval in seconds")
+        self.video_interval.setRange(*RECORD_INTERVAL_RANGE)
+        self.video_interval.setSingleStep(5)
+        self.video_interval.setSuffix(" s")
+        self.video_interval.setToolTip("Length of each recording segment. A segment with a fall goes on "
+                                       "until the fall ends.")
+        try:
+            saved = int(self.settings.value("video/interval_s", int(RECORD_INTERVAL_S)))
+        except (TypeError, ValueError):
+            saved = int(RECORD_INTERVAL_S)
+        self.video_interval.setValue(min(max(saved, RECORD_INTERVAL_RANGE[0]), RECORD_INTERVAL_RANGE[1]))
+        self.video_interval.valueChanged.connect(self._video_settings_changed)
+        row.addWidget(self.video_interval)
+        row.addStretch()
+        layout.addLayout(row)
+        self.video_detail = make_label("", 12, obj="muted", wrap=True)
+        layout.addWidget(self.video_detail)
+        self.clear_cache_button = QPushButton("Clear video cache")
+        self.clear_cache_button.setObjectName("ghost")
+        self.clear_cache_button.setAccessibleName("Clear video cache")
+        self.clear_cache_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.clear_cache_button.clicked.connect(self.clear_video_cache)
+        layout.addWidget(self.clear_cache_button, alignment=Qt.AlignmentFlag.AlignLeft)
+        self.refresh_video_card()
+        return self.video_card
+
+    def _setting_bool(self, key: str, default: bool) -> bool:
+        value = self.settings.value(key, default)
+        return value.lower() in ("1", "true", "yes") if isinstance(value, str) else bool(value)
+
+    @Slot()
+    def _video_settings_changed(self, *_args) -> None:
+        self.settings.setValue("video/enabled", self.video_toggle.isChecked())
+        self.settings.setValue("video/interval_s", self.video_interval.value())
+        self.refresh_video_card()
+
+    def refresh_video_card(self) -> None:
+        used = cache_size(RECORDINGS_DIR)
+        enabled = self.video_toggle.isChecked()
+        recording = self.worker is not None and getattr(self.worker, "recorder", None) is not None
+        if recording:
+            state = f"Recording in {self.recorder.interval:.0f} s segments; only segments with a fall are kept."
+        elif enabled:
+            state = "Records while monitoring; only segments with a fall are kept."
+        else:
+            state = "Off: nothing is recorded."
+        if self.worker is not None and enabled != recording:
+            state += " Changes apply from the next Start."
+        self.video_detail.setText(f"{state}\nVideo cache: {used / 1e6:.1f} MB")
+        self.clear_cache_button.setEnabled(used > 0)
+        self.video_card.summary.setText(f"Video {'on' if enabled else 'off'} · {used / 1e6:.1f} MB cached")
+
+    @Slot()
+    def clear_video_cache(self) -> None:
+        used = cache_size(RECORDINGS_DIR)
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.Warning)
+        box.setWindowTitle("Clear video cache")
+        box.setText(f"Delete the cached fall videos ({used / 1e6:.1f} MB)?")
+        box.setInformativeText("Deleted videos cannot be recovered. A recording in progress and videos "
+                               "still being compressed or sent are kept.")
+        clear = box.addButton("Delete videos", QMessageBox.ButtonRole.DestructiveRole)
+        cancel = box.addButton(QMessageBox.StandardButton.Cancel)
+        box.setDefaultButton(cancel)
+        box.setEscapeButton(cancel)
+        box.exec()
+        if box.clickedButton() is not clear:
+            return
+        keep = set(self._sending_clips) | (self.recorder.busy_paths() if self.recorder is not None else set())
+        files, freed = clear_cache(RECORDINGS_DIR, keep)
+        print(f"[video] cache cleared: {files} file(s), {freed / 1e6:.1f} MB", file=sys.stderr, flush=True)
+        self.refresh_video_card()
 
     def _build_stats_card(self) -> QFrame:
         self.stats_card = _CollapsibleCard("Stats & Location")
@@ -803,7 +907,9 @@ class MainWindow(QMainWindow):
         self.start_button.setEnabled(False)
         self.stop_button.setEnabled(True)
         self.video.show_message("Starting camera…", "Loading the pose model. This takes a few seconds.")
-        self.worker = CameraThread(self)
+        self.recorder = (FallRecorder(self.video_interval.value(), on_clip=self.clip_ready.emit)
+                         if self.video_toggle.isChecked() else None)
+        self.worker = CameraThread(self, recorder=self.recorder)
         self.worker.frame_ready.connect(self.show_frame, Qt.ConnectionType.QueuedConnection)
         self.worker.stats_ready.connect(self.show_stats, Qt.ConnectionType.QueuedConnection)
         self.worker.error.connect(self.show_error, Qt.ConnectionType.QueuedConnection)
@@ -878,6 +984,7 @@ class MainWindow(QMainWindow):
             return
         self._detect_fps = fps
         self.diagnostics.record_stats(fps, inference_ms, history_frames)
+        self.refresh_video_card()  # the cache grows while recording
         self.stat_fps.setToolTip(f"Detection rate {fps:.1f} frames/s · model {inference_ms:.0f} ms per frame\n"
                                  f"A {HISTORY_SECONDS:.0f}-second pose history holds {history_frames} frames per person.")
 
@@ -1042,6 +1149,8 @@ class MainWindow(QMainWindow):
         notified gets their one message now."""
         context = context or {}
         now = time.monotonic()
+        if context.get("people"):  # for the fall video, which arrives after the fall
+            self._last_fall = {"people": set(context["people"]), "location": context.get("location")}
         for pid in sorted(context.get("people", ())):
             planner = self._planners.setdefault(pid, NotifyPlanner(pid))
             snapshot = self._snapshot(pid, context, fall_active=False, stop_reason=stop_reason)
@@ -1054,11 +1163,54 @@ class MainWindow(QMainWindow):
         embed = notification_embed(notification, self.fall_log.device, pid, context.get("location"),
                                    nearby=context.get("nearby", ()), helpers=context.get("helpers", ()),
                                    no_response=context.get("no_response", False))
-        if self.notifier.send(notification.priority, embed, notification.ping):
-            self._record_notice(notification.priority)
+        item = (notification.priority, embed, notification.ping)
+        # Urgent and Critical messages (they ping) never wait. A Check / Recovered
+        # message, sent when the fall ends, waits for the fall video and carries it.
+        if self.recorder is not None and not notification.ping and self.notifier.active:
+            self._clip_matcher.hold(item, time.monotonic(), self.recorder.interval + self.VIDEO_WAIT_EXTRA_S)
+            self.video_timer.start()
+            return
+        self._send_message(item, None)
+
+    def _send_message(self, item, clip_path: str | None) -> None:
+        kind, embed, ping = item
+        if clip_path is not None:
+            embed = dict(embed, fields=list(embed.get("fields", []))[:9]
+                         + [{"name": "Video", "value": "Attached: from before the fall until it ended",
+                             "inline": False}])
+            self._sending_clips.add(clip_path)
+        if self.notifier.send(kind, embed, ping, file_path=clip_path):
+            self._record_notice(kind)
+
+    @Slot(object)
+    def on_clip_ready(self, clip: dict) -> None:
+        """A fall video is compressed: attach it to the end-of-fall message waiting
+        for it, or send it on its own (the urgent alert already went out)."""
+        path = None if clip.get("error") else clip.get("path")
+        held, others = self._clip_matcher.clip_arrived()
+        for item in others:
+            self._send_message(item, None)
+        if held is not None:
+            self._send_message(held, path)
+        elif path is not None and self.notifier.active:
+            embed = video_embed(self.fall_log.device, clip, self._last_fall["people"], self._last_fall["location"])
+            self._send_message(("video", embed, False), path)
+        if not self._clip_matcher.pending():
+            self.video_timer.stop()
+        self.refresh_video_card()
+
+    @Slot()
+    def _release_expired_messages(self, now: float | None = None) -> None:
+        """End-of-fall messages whose video did not come in time go out without it."""
+        for item in self._clip_matcher.expired(time.monotonic() if now is None else now):
+            self._send_message(item, None)
+        if not self._clip_matcher.pending():
+            self.video_timer.stop()
 
     @Slot(str, bool, str)
     def notification_result(self, kind, delivered, detail):
+        if getattr(self.notifier, "idle", True):
+            self._sending_clips.clear()  # every queued upload has finished
         if kind == "test" and not self.notifier.config.get("fixed"):
             return  # the setup window shows its own result
         self._record_notice(kind, delivered, detail)
@@ -1122,6 +1274,7 @@ class MainWindow(QMainWindow):
             self.stop_camera()
             event.ignore()  # Never destroy a running QThread or block the GUI.
         else:
+            self._release_expired_messages(float("inf"))  # waiting for a video: send them now, without it
             self.notifier.flush(3.0)  # let a last "fall ended" alert go out (bounded wait)
             event.accept()
 

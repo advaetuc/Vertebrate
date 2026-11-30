@@ -1,4 +1,6 @@
 """Caregiver alerts via Discord: notifier, message builder and setup dialog."""
+import uuid
+
 from .common import *  # shared Qt imports, constants, and helpers
 from .fallanalysis import PATTERN_TEXT, PRIORITY_STYLE, fall_type_text, pattern_detail
 
@@ -17,6 +19,8 @@ DISCORD_USER_AGENT = "DiscordBot (https://discord.com, 1.0) Vertebrate"  # Disco
 WEBHOOK_PREFIXES = ("https://discord.com/api/webhooks/", "https://discordapp.com/api/webhooks/",
                     "https://canary.discord.com/api/webhooks/", "https://ptb.discord.com/api/webhooks/")
 NOTIFY_ATTEMPTS = 3
+UPLOAD_TIMEOUT_S = 60  # a message with a fall video may take a while to upload
+VIDEO_UPLOAD_LIMIT = 10 * 1024 * 1024  # Discord's per-file limit without Nitro or boosts
 # Fixed caregiver channel: when this file holds a Discord webhook URL, alerts are
 # always on and go to that channel; the in-app setup is not shown. runtime/ is
 # Git-ignored, so the URL (a secret: anyone with it can post) never reaches GitHub.
@@ -123,8 +127,11 @@ class DiscordNotifier(QObject):
     def reload(self) -> None:
         self.config = load_caregiver_config(self.settings)
 
-    def send(self, kind: str, embed: dict, mention: bool, config: dict | None = None) -> bool:
-        """Queue one message. `config` overrides the saved one (used by Send test)."""
+    def send(self, kind: str, embed: dict, mention: bool, config: dict | None = None,
+             file_path: str | None = None) -> bool:
+        """Queue one message. `config` overrides the saved one (used by Send test).
+        `file_path`: an MP4 to attach (the fall video); skipped if missing or over
+        Discord's upload limit, so the text always goes out."""
         if config is None:  # a real alert: obey the saved switches
             config = self.config
             if not self.active or not config.get(f"on_{kind}", True):
@@ -145,8 +152,19 @@ class DiscordNotifier(QObject):
         }
         if config["mode"] == "webhook":
             body["username"] = "Vertebrate"
-        self._jobs.put((kind, config, body))
+        if file_path is not None:
+            path = Path(file_path)
+            if not path.is_file() or path.stat().st_size > VIDEO_UPLOAD_LIMIT:
+                print(f"[caregivers] video not attached to the {kind} message: "
+                      f"{'missing' if not path.is_file() else 'over the upload limit'}", file=sys.stderr, flush=True)
+                file_path = None
+        self._jobs.put((kind, config, body, file_path))
         return True
+
+    @property
+    def idle(self) -> bool:
+        """Nothing queued or being sent."""
+        return self._jobs.unfinished_tasks == 0
 
     def flush(self, timeout: float) -> None:
         """Give queued messages a moment to go out (used when the app closes)."""
@@ -157,9 +175,9 @@ class DiscordNotifier(QObject):
     # -- worker thread -------------------------------------------------------
     def _run(self) -> None:
         while True:
-            kind, config, body = self._jobs.get()
+            kind, config, body, file_path = self._jobs.get()
             try:
-                delivered, detail = self._deliver(config, body)
+                delivered, detail = self._deliver(config, body, file_path)
             except Exception as exc:  # never let the sender thread die
                 delivered, detail = False, f"{type(exc).__name__}: {exc}"
             finally:
@@ -168,7 +186,7 @@ class DiscordNotifier(QObject):
                   file=sys.stderr, flush=True)
             self.result.emit(kind, delivered, detail)
 
-    def _deliver(self, config: dict, body: dict) -> tuple[bool, str]:
+    def _deliver(self, config: dict, body: dict, file_path: str | None = None) -> tuple[bool, str]:
         headers = {"Content-Type": "application/json", "User-Agent": DISCORD_USER_AGENT}
         if config["mode"] == "bot":
             url = f"{DISCORD_API}/channels/{config['channel'].strip()}/messages"
@@ -176,12 +194,18 @@ class DiscordNotifier(QObject):
         else:
             url = config["webhook"].strip()
             url += ("&" if "?" in url else "?") + "wait=true"
-        data = json.dumps(body).encode("utf-8")
+        timeout = 10
+        if file_path is not None:  # multipart: the JSON plus the video file
+            data, content_type = multipart_body(body, Path(file_path))
+            headers["Content-Type"] = content_type
+            timeout = UPLOAD_TIMEOUT_S
+        else:
+            data = json.dumps(body).encode("utf-8")
         last = "Unknown error"
         for attempt in range(NOTIFY_ATTEMPTS):
             request = urllib.request.Request(url, data=data, headers=headers, method="POST")
             try:
-                with urllib.request.urlopen(request, timeout=10, context=self._ssl) as response:
+                with urllib.request.urlopen(request, timeout=timeout, context=self._ssl) as response:
                     if 200 <= response.status < 300:
                         return True, "Delivered"
                     last = f"HTTP {response.status}"
@@ -200,6 +224,12 @@ class DiscordNotifier(QObject):
                     403: "The bot is not allowed to post in that channel (check its permissions).",
                     404: "Webhook or channel not found. Was it deleted?",
                 }
+                if exc.code == 413 and file_path is not None:
+                    # The video is too large for this server: send the text alone.
+                    print("[caregivers] Discord refused the video as too large; sending the message without it",
+                          file=sys.stderr, flush=True)
+                    ok, detail = self._deliver(config, body, None)
+                    return ok, (detail + " (video too large to attach)") if ok else detail
                 if exc.code in reasons:
                     return False, reasons[exc.code]  # retrying will not help
                 last = f"Discord error HTTP {exc.code}"
@@ -274,6 +304,39 @@ def notification_embed(notification, device: str, person_id: int, location=None,
         description += "\nPlease check on them now."
     return caregiver_embed(notification.priority, device, f"{emoji} {word} — {what} — Person #{person_id}",
                            description, location, fields, color)
+
+
+def multipart_body(payload: dict, file_path: Path, content_type: str = "video/mp4") -> tuple[bytes, str]:
+    """multipart/form-data for a Discord message with one attached file:
+    `payload_json` (the message, declaring attachment 0) and `files[0]`."""
+    boundary = f"vertebrate-{uuid.uuid4().hex}"
+    payload = dict(payload)
+    payload["attachments"] = [{"id": 0, "filename": file_path.name}]
+    head = (f"--{boundary}\r\nContent-Disposition: form-data; name=\"payload_json\"\r\n"
+            f"Content-Type: application/json\r\n\r\n{json.dumps(payload)}\r\n"
+            f"--{boundary}\r\nContent-Disposition: form-data; name=\"files[0]\"; filename=\"{file_path.name}\"\r\n"
+            f"Content-Type: {content_type}\r\n\r\n").encode("utf-8")
+    tail = f"\r\n--{boundary}--\r\n".encode("utf-8")
+    return head + file_path.read_bytes() + tail, f"multipart/form-data; boundary={boundary}"
+
+
+def video_embed(device: str, clip: dict, person_ids=(), location=None) -> dict:
+    """Embed for a fall video sent on its own (after an urgent alert went out
+    without waiting for it)."""
+    who = ", ".join(f"#{i}" for i in sorted(person_ids)) or "the person who fell"
+    fall_at = clip.get("fall_at") or clip.get("started")
+    when = fall_at.strftime("%H:%M:%S") if fall_at else "—"
+    fields = [
+        {"name": "Fall at", "value": when, "inline": True},
+        {"name": "Length", "value": f"{clip.get('seconds', 0):.0f} s", "inline": True},
+        {"name": "Size", "value": f"{clip.get('bytes', 0) / 1e6:.1f} MB", "inline": True},
+    ]
+    note = "From a few seconds before the fall until it ended."
+    if clip.get("trimmed"):
+        note += " The end was cut to fit Discord's upload limit."
+    if not clip.get("h264", True):
+        note += " Download the file if it does not play here."
+    return caregiver_embed("video", device, f"🎥 Fall video — {who}", note, location, fields, 0x5B6B8C)
 
 
 class CaregiverDialog(QDialog):

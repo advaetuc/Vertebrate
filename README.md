@@ -198,6 +198,28 @@ gets up, and ring/silence times are added to the fall log. Keep the device's
 volume up: the app cannot override a muted speaker. The siren sounds only on
 this device; to also reach people elsewhere, set up caregiver alerts.
 
+### Fall video
+
+While monitoring, Vertebrate records the camera in segments (30 s by default;
+**Fall video** card in the sidebar). A segment in which nobody fell is deleted
+as soon as it ends. If a fall is confirmed, the recording does not stop at the
+end of the segment: it goes on until the fall is over, starting a few seconds
+before the fall. It is then compressed on this computer into an MP4 of at most
+8 MB (Discord's limit without Nitro is 10 MB) and sent to the caregivers'
+Discord channel:
+
+- Urgent and Critical alerts are never delayed for the video: they go out as
+  before, and the video follows as its own "🎥 Fall video" message once the
+  fall has ended.
+- A Check or Recovered message (sent when the fall ends) waits for the video
+  and carries it.
+
+Clips stay in `runtime/cache/recordings/` (Git-ignored); the card shows how much
+space they use, and **Clear video cache** deletes them (after asking; a
+recording in progress and a video still being sent are kept). Untick **Record
+and send fall video** to record nothing. This sends video of the person who fell
+to Discord: make sure everyone being monitored agrees.
+
 ### Caregiver alerts (Discord)
 
 The app posts **one** Discord message per person per fall, at the moment it is

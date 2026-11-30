@@ -24,8 +24,12 @@ priority (Critical / Urgent / Check / Recovered) shown in the window, written
 to a per-device fall log, and optionally sent to caregivers on Discord. A local
 siren can ring after a user-set delay.
 
-Everything runs offline on the CPU; webcam frames never leave process memory.
-The only optional network use is text alerts to a Discord channel. The intended
+Everything runs offline on the CPU. Webcam frames stay on the device, except
+that with **Record and send fall video** on (the default) the camera is recorded
+in rolling segments under `runtime/cache/recordings/`, segments without a fall
+are deleted, and a fall's recording is compressed and sent to the caregivers'
+Discord channel. The only optional network use is the Discord alerts (text,
+plus that video). The intended
 audience is developers and demonstrators evaluating a vision prototype; it is
 **not a medical device** and its patterns are not diagnoses.
 
@@ -124,7 +128,8 @@ diagnosis". The thresholds were checked on synthetic stick-figure falls only.
 
 ### High-level architecture
 
-A local desktop monolith with three threads and Qt signal boundaries:
+A local desktop monolith with three threads and Qt signal boundaries (plus the
+fall-video writer and compressor threads, see *Fall video*):
 
 - **Camera thread** (`CameraThread`, a `QThread`): owns the OpenCV camera, the
   YOLO model, inference, posture, annotation, per-person tracking and the whole
@@ -150,6 +155,7 @@ There is no database, authentication, microservice or cloud tier.
 | Per-person tracking | `tracking.py`: `PersonTracker`, `Track` | IDs, streaks, pose history, post-fall watch; worker-owned |
 | Fall analysis | `fallanalysis.py`: `PoseHistory`, `PostFallWatch`, `descent_analysis()`, `fall_pattern()`, `gradual_pattern()`, `priority_of()` | Per track, worker-owned |
 | Camera/inference | `camerathread.py`: `CameraThread.run()` | Capture, model, tracker, frame-rate meter |
+| Fall video | `recorder.py`: `FallRecorder`, `compress_clip()`, `ClipMatcher`, `clear_cache()` | Segments, clips, cache |
 | Fall log | `falllog.py`: `FallLog`; `falllogdialog.py`: `FallLogDialog` | Ongoing event; CSV per device |
 | Alarm | `alarmsound.py`: `AlarmSound`; `MainWindow.check_alarm()` | Ringing flag |
 | Location | `locationfeed.py`: `LocationFeed` | Latest fix per source |
@@ -400,11 +406,14 @@ lying still.
 
 ### Data architecture and state
 
-There is no database or user record schema. No snapshots or clips are saved.
+There is no database or user record schema. Video is saved only by the fall
+video (see *Fall video*).
 
 | Data | Lifetime/location | Notes |
 |---|---|---|
 | Webcam frame | Worker memory | BGR NumPy array, annotated in place |
+| Recording segments | `runtime/cache/recordings/segments/` | MJPEG, 640 px, 10 fps; deleted unless a fall happened; Git-ignored |
+| Fall clips | `runtime/cache/recordings/clips/` | Compressed MP4 ≤ 8 MB, kept after sending until **Clear video cache**; Git-ignored |
 | Model result | One inference iteration | Boxes (conf ≥ 0.45), `keypoints.xy` and `keypoints.conf` |
 | Person tracks | Worker session | ID, box, streak (cap 5), misses, helping flag; dropped after 15 misses |
 | Pose history | Worker session, per track | Last 8 s of keypoints, box, posture state |
@@ -542,14 +551,52 @@ Qt Multimedia, system beeps are used. Priority does **not** change the siren.
 Before importing Ultralytics, `common.py` sets `YOLO_OFFLINE=true`,
 `ULTRALYTICS_OFFLINE=1`, `YOLO_AUTOINSTALL=false` and a local
 `YOLO_CONFIG_DIR`; `sync` and `hub` are disabled in memory. Weights must be
-local. There is no upload or remote inference; webcam frames stay in process
-memory. Package installation and the one-time weights download are separate
+local. There is no remote inference; frames are only written to disk and sent by
+the fall video (below), which can be switched off. Package installation and the one-time weights download are separate
 setup steps.
 
-The one outbound connection is the **caregiver alert** to Discord: text only
+The one outbound connection is the **caregiver alert** to Discord: text
 (device name, times, durations, priority, fall type and pattern, people around,
-location and a Google Maps link; never images or video). Failures never affect
-detection, logging or the local alarm. OS Wi-Fi positioning may contact the OS
+location and a Google Maps link) and, when enabled, the compressed video of the
+fall. Failures never affect detection, logging or the local alarm.
+
+### Fall video
+
+`recorder.py` (no Qt). With **Record and send fall video** ticked (Fall video
+card; `QSettings` `video/enabled`, default on; `video/interval_s`, default
+`RECORD_INTERVAL_S` = 30, 10–300 s), `MainWindow.start_camera()` creates a
+`FallRecorder` and `CameraThread` feeds it every annotated frame (BGR, after
+`annotate()`; the location watermark is not in it). `feed()` never blocks: it
+scales frames to `RECORD_WIDTH` = 640 px, keeps `RECORD_FPS` = 10 slots per
+second (a slow camera's frame fills up to 3 slots so time stays real), and
+queues them (`WRITE_QUEUE` = 64, more are dropped) for a writer thread that
+writes MJPEG segments to `runtime/cache/recordings/segments/`.
+
+- A segment with no confirmed person is deleted when the interval ends (kept
+  `PREROLL_S` = 5 s longer, so a fall early in the next segment starts 5 s
+  before it).
+- A segment with a fall does not end at the interval: it ends once the fall
+  has ended (nobody confirmed for `FALL_END_GRACE_S` = 2 s, = `END_GRACE_S`)
+  and the interval has passed, or after `RECORD_MAX_S` = 600 s. Stopping the
+  camera keeps a recording with a fall and deletes one without.
+- A kept recording is compressed on a compressor thread by `compress_clip()`
+  into `runtime/cache/recordings/clips/fall-<time>.mp4`: OpenCV's writer with
+  the system's H.264 encoder (AVFoundation `avc1` on macOS, Media Foundation
+  `H264` on Windows; FFmpeg `mp4v` as a last resort, which Discord may only
+  offer as a download). It tries 640 px/10 fps, 480/8, 360/6, 320/5 and then
+  cuts the end until the file is ≤ `VIDEO_TARGET_BYTES` = 8 MB (Discord allows
+  10 MB without Nitro). The raw segments are then deleted.
+- The clip reaches the GUI through `MainWindow.clip_ready`. Urgent and
+  Critical messages (they ping) never wait: the video follows as its own
+  "🎥 Fall video" message (`video_embed()`). A Check / Recovered message, sent
+  when the fall ends, waits up to the interval + 90 s for the video
+  (`ClipMatcher`) and carries it; without a video in time it goes out without.
+  `DiscordNotifier.send(..., file_path=)` uploads `multipart/form-data`
+  (`multipart_body()`); a file over the limit is not attached, and a 413 from
+  Discord resends the text alone.
+- The cache (clips stay after sending) is shown on the card; **Clear video
+  cache** asks first and deletes everything except the recording in progress
+  and clips being compressed or sent (`clear_cache()`). OS Wi-Fi positioning may contact the OS
 vendor's location service.
 
 ### Caregiver alerts (Discord)
@@ -637,6 +684,7 @@ Vertebrate/
 │   ├── falllog.py                 # FallLog: events, CSV, clear()
 │   ├── falllogdialog.py           # Fall log window, Clear log
 │   ├── caregivers.py              # Discord notifier, one-message embed and setup dialog
+│   ├── recorder.py                # Fall video: rolling segments, compression, cache
 │   ├── notifypolicy.py            # NotifyPlanner: one caregiver message per person-fall (no Qt)
 │   ├── diagnostics.py             # Worker timing sparkline and motion toggle
 │   ├── focusrail.py               # Compact camera, case, alarm and log controls
@@ -823,17 +871,18 @@ Automated tests use `unittest` and need no camera:
 | `tests/test_stillness_v2.py` | 9 | Jittery still person (5 px at 40/80/160 px torsos) reaches critical; clean timing unchanged at 15/30 fps; jitter floor; 0.2 s twitch keeps counting; 1.2 s movement and a 0.35 core shift reset; moved after critical; low-confidence limb wobble ignored; report keys |
 | `tests/test_kinematics_v2.py` | 16 | `kinematics.py` units; 240-run synthetic matrix (collapse, slip, trip, sit-down, controlled × 0/45/90° × 15/30 fps × 8 seeds) with no confident wrong label; side-on slip 16/16; front-on trip never collapse; phone at chest is not `chest`, slumping is. Helper: `tests/synthetic_falls.py`. Takes about 1-2 minutes |
 | `tests/test_tracking_v2.py` | 12 | Transient detections never bystanders, 3-frame bystanders counted, tentative streaks; one ID through a 0.3 s fall with a 2-frame dropout at 15/30 fps; no swap 1.0-1.5 torso lengths apart; widened gate (one-to-one, size, standing excluded); keypoint confidence masking |
+| `tests/test_fall_video.py` | 15 | Segments without a fall deleted; recording extended until the fall ends, with 5 s pre-roll; one recording for a long fall; camera stop keeps a fall; real-time pace at 5 fps; compression under the target by scaling then cutting; keep-last-seconds sources; cache size and clearing that keeps busy files; `ClipMatcher`; Discord multipart body; video embed; grace = `END_GRACE_S` |
 | `tests/test_partial_view.py` | 9 | Partly visible fall (ankles, legs, legs+hips or head+shoulders hidden; whole-body / visible-joints / both boxes in irregular runs; 16 runs): one ID, one person-fall, one fall log event, alert never drops; same-person duplicates merged, two people behind each other not; joint matching when the box gates fail; unjudged posture keeps the streak, upright with hidden legs still resets, `posture_now` stays lying; `annotate()` counts one person |
 | `tests/test_notify_policy.py` | 19 | Phase 5 planner (pure, injected clock): one send per person-fall in every scenario; end outcomes (standing Recovered, sitting / lying / unknown Check, stored posture after the watch expires); Urgent at the siren and at the 30 s cap; Urgent ending early; kinetic Critical after 10 s with cancel, restart and `critical_basis` None during the dwell; stillness Critical at once; Check promoted at the siren; camera stop; two people; never Recovered on unknown |
 | `tests/test_notify_window.py` | 1 | Offscreen `MainWindow` with a stub notifier: fall confirmation sends nothing; stopping the camera sends one Urgent "outcome unknown" |
 | `tests/test_triage_v2.py` | 19 | Phase 4 priority rules and constants; purity (deterministic, input unchanged); `critical_basis`; exhaustive monotonic safety property (over 50 000 field replacements); unknown flags never open Check; downgrade dwell (immediate upgrades and recovered, 1.5 s hold, reset on re-escalation, held in the live report); `posture_now` lying / sitting / unknown / standing; a 0.4 s stir after critical is not `moved_after_critical` |
-| **Total** | **145** | |
+| **Total** | **160** | |
 
 The original 48 tests passed on macOS on 29 Nov 2026 using real PySide6. The 97
 Fall Engine v2 and partial-view tests (`test_replay_harness.py`,
 `test_tracking_v2.py`, `test_stillness_v2.py`, `test_kinematics_v2.py`,
 `test_triage_v2.py`, `test_notify_policy.py`, `test_notify_window.py`,
-`test_partial_view.py`) have not yet been run with
+`test_partial_view.py`, `test_fall_video.py`) have not yet been run with
 the project's macOS environment; all but `test_notify_window.py` (needs real
 PySide6) passed in a Linux sandbox with a stand-in for PySide6, together with
 `test_fall_analysis.py` and `test_fall_log.py`. After Phase 5 the Qt test
@@ -872,8 +921,9 @@ or the fall log.
 5. Analysis thresholds live as named constants in `fallanalysis.py`. Change
    them only with a test that shows the effect, and record the evidence here.
 6. Preserve offline behavior. The Discord alert is the one explicit exception:
-   text-only, off unless configured (or the fixed webhook file), never in the
-   detection path.
+   text plus the fall video (which the user can switch off), off unless
+   configured (or the fixed webhook file), never in the detection path. Never
+   send video without a confirmed fall, and keep deleting segments without one.
 7. Keep local footage, weights, `runtime/` and secrets out of Git.
 8. Never describe patterns as diagnoses, and never claim medical performance,
    fall causality, accuracy figures or hardware validation without evidence.
@@ -893,7 +943,8 @@ or the fall log.
       it is a dict or custom object.
 - [ ] Start, Stop, errors, missing weights, camera-open failure and close leave
       resources and controls in defined states.
-- [ ] No model auto-download, telemetry, upload or recording added.
+- [ ] No model auto-download, telemetry, upload or recording added beyond the
+      fall video's rules (see *Fall video*).
 - [ ] `unittest discover -s tests` actually ran and outcomes are reported;
       state clearly when the real PySide6 or a camera was not available.
 - [ ] Synthetic, mocked and physical-camera results are distinguished.
@@ -943,5 +994,11 @@ or the fall log.
   not resent. Discord credentials are stored in plain text.
 - A fall in progress when the app crashes is not logged.
 - Root weights are preferred; the manifest hash is not checked at startup.
-- No video-file input in the app, camera selector or recording. Recorded
-  video can only be analysed offline with `tools/`.
+- No video-file input in the app or camera selector. Recorded video can only
+  be analysed offline with `tools/`.
+- Fall video: untested on a real camera and Discord. Whether macOS produces
+  H.264 (inline playback) is unverified; without it Discord offers a download.
+  The video can arrive a while after an urgent alert (end of the fall + the
+  rest of the interval + compression). A clip still compressing when the app
+  closes is not sent. Sending footage of a person to Discord is a privacy
+  decision for whoever runs the app.
