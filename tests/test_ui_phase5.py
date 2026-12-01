@@ -10,7 +10,7 @@ from PySide6.QtGui import QColor
 from PySide6.QtTest import QSignalSpy, QTest
 from PySide6.QtWidgets import QApplication, QMessageBox
 
-from app_modules.common import GUI_PATTERN_LABEL, LOG_FIELDS, PRIORITY_META, STYLESHEET, apply_dark_theme
+from app_modules.common import LOG_FIELDS, PRIORITY_META, STYLESHEET, apply_dark_theme
 from app_modules.falllog import FallLog
 from app_modules.falllogdialog import FallLogDialog
 
@@ -83,7 +83,7 @@ class FallLogDeskTest(unittest.TestCase):
         self.assertEqual(dialog.empty.text(), "No events match this priority filter.")
         self.assertEqual(self.log.path.read_bytes(), before)
 
-    def test_priority_chips_and_hedged_patterns_render_at_narrow_width(self):
+    def test_priority_chips_render_at_narrow_width_without_pattern_column(self):
         self._write(*[_row(priority, fall_pattern=pattern) for priority, pattern
                       in zip(PRIORITY_META, ("controlled", "slip", "chest", ""))])
         dialog = self._open()
@@ -94,9 +94,9 @@ class FallLogDeskTest(unittest.TestCase):
             item = dialog.table.item(index, dialog.PRIORITY_COLUMN)
             self.assertEqual(item.text(), f"{glyph} {word}")
             self.assertEqual(item.foreground().color(), QColor(tone))
-            self.assertEqual(dialog.table.item(index, dialog.PATTERN_COLUMN).text(),
-                             GUI_PATTERN_LABEL.get(row["fall_pattern"], "—"))
         self.assertFalse(dialog.table.grab().isNull())
+        self.assertNotIn("Pattern", dialog.COLUMNS)
+        self.assertEqual(dialog.table.columnCount(), len(dialog.COLUMNS))
         self.assertGreater(dialog.table.horizontalScrollBar().maximum(), 0)
 
     def test_details_and_selection_survive_live_ticks_and_insertions(self):

@@ -55,9 +55,8 @@ class FallLogDialog(QDialog):
     """Filter the recorded history and show any ongoing event above it."""
 
     cleared = Signal()
-    COLUMNS = ("Time", "Priority", "Type", "Pattern", "Duration", "Help", "Ended by")
+    COLUMNS = ("Time", "Priority", "Type", "Duration", "Help", "Ended by")
     PRIORITY_COLUMN = 1
-    PATTERN_COLUMN = 3
 
     def __init__(self, log: FallLog, parent=None):
         super().__init__(parent)
@@ -143,7 +142,7 @@ class FallLogDialog(QDialog):
         table_header = self.table.horizontalHeader()
         table_header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
         table_header.setStretchLastSection(True)
-        for column, width in enumerate((146, 138, 122, 270, 88, 174, 134)):
+        for column, width in enumerate((146, 138, 122, 88, 174, 134)):
             self.table.setColumnWidth(column, width)
         self.table.itemSelectionChanged.connect(self._refresh_detail)
         layout.addWidget(self.table, 1)
@@ -339,7 +338,6 @@ class FallLogDialog(QDialog):
         values = (
             shown_time, f"{priority[0]} {priority[1]}" if priority else "—",
             FallLog.type_text({"fall_type": row.get("fall_type"), "descent_seconds": row.get("descent_seconds")}),
-            GUI_PATTERN_LABEL.get(row.get("fall_pattern"), "—"),
             _value(row, "duration"), FallLog.help_text(row), _value(row, "ended_by"),
         )
         for column, text in enumerate(values):
