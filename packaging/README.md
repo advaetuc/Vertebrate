@@ -60,6 +60,20 @@ torch headers.
 
 ZIP targets are 320 MB for macOS and 350 MB for Windows.
 
+## macOS arm64 build
+
+```sh
+packaging/macos/build-macos.sh
+```
+
+Run on Apple Silicon with Python 3.12 and the Xcode Command Line Tools. The
+script uses `.venv-build`, resolves wheels for macOS 13, and produces
+`dist/macos/Vertebrate.app` and `dist/Vertebrate-macos-arm64-0.1.0.zip`. It
+shares the app's frameworks with the console smoke executable, then removes
+that executable before archiving. The internal build uses Apple's ad-hoc
+signature. Set `VERTEBRATE_SIGN_ID` to a Developer ID identity for a signed
+build.
+
 ## Workflow
 
 1. **Pack-1** verifies the source baseline, splits resources from writable
