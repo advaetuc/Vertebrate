@@ -60,6 +60,7 @@ try {
     $checksum = "$hash  $(Split-Path -Leaf $zip)"
     Set-Content -LiteralPath "$zip.sha256" -Value $checksum -Encoding Ascii
     Write-Output $checksum
+    Invoke-Native $python @('packaging\scripts\update_checksums.py', 'dist')
     Write-Output ('ZIP size: {0:F3} MB' -f ((Get-Item -LiteralPath $zip).Length / 1000000))
 } finally {
     $env:VERTEBRATE_BUILD_SMOKE = $previousSmoke

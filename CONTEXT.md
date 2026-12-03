@@ -2,7 +2,7 @@
 
 **Role:** Repository-specific source of truth for engineers and coding agents.  
 **Active application:** `app.py` (launcher) + the `app_modules/` package.  
-**Reconciled:** 2026-12-03 through Case Desk Phase 6, Fall Engine v2 Phases 0–5, and packaging Pack-1.\
+**Reconciled:** 2026-12-03 through Case Desk Phase 6, Fall Engine v2 Phases 0–5, and packaging Pack-5.\
 **Handoff state:** see `HANDOFF.md` (status, open items, next steps).
 
 This document describes the inspected workspace. It distinguishes active code
@@ -720,6 +720,7 @@ Vertebrate/
 │   ├── extract_poses.py           # Offline: YOLO once per video -> .npz pose cache
 │   └── replay.py                  # Offline: cache -> posture + tracker -> one CSV row per clip
 ├── tests/                         # unittest: frame signal, fall analysis, fall log, replay, UI
+├── packaging/                     # Build specs, release guards, user guide, validation
 ├── README.md                      # Setup and features for users
 ├── CONTEXT.md                     # This architecture and agent guide
 ├── HANDOFF.md                     # Current state, open items, next steps
@@ -835,6 +836,15 @@ hash in `models/manifest.json`; never claim it does.
 
 ### Licensing and release
 
+[Packaging](packaging/README.md) documents both PyInstaller onedir builds.
+The macOS arm64 and Windows x64 scripts use `.venv-build`, verify the local
+weights, collect license notices, check bundle contents, and run the frozen
+smoke test. They remove the smoke executable before creating the release ZIP,
+include `README-FIRST.txt`, and refresh `dist/SHA256SUMS.txt`.
+The [macOS Pack-5 results](packaging/validation/smoke-results-macos-2026-12-03.md)
+record 663.458 MB unpacked and 227.687 MB zipped, with all eight frozen checks
+passing. Windows x64 packaging and the manual clean-machine matrix are pending.
+
 `LICENSE` grants MIT rights over Advaet Chintakunta's original code.
 Ultralytics software and YOLO weights have separate AGPL-3.0 terms; the MIT file
 does not relicense them. Review Ultralytics and Qt terms before any release.
@@ -900,12 +910,12 @@ Automated tests use `unittest` and need no camera:
 | `tests/test_notify_window.py` | 1 | Offscreen `MainWindow` with a stub notifier: fall confirmation sends nothing; stopping the camera sends one Urgent "outcome unknown" |
 | `tests/test_triage_v2.py` | 19 | Phase 4 priority rules and constants; purity (deterministic, input unchanged); `critical_basis`; exhaustive monotonic safety property (over 50 000 field replacements); unknown flags never open Check; downgrade dwell (immediate upgrades and recovered, 1.5 s hold, reset on re-escalation, held in the live report); `posture_now` lying / sitting / unknown / standing; a 0.4 s stir after critical is not `moved_after_critical` |
 | `tests/test_paths.py` | 8 | Development and simulated frozen roots, data override, offline import configuration, Qt-free recorder import, and local failure on missing weights |
-| **Total** | **170** | |
+| `tests/test_packaging_scripts.py` | 16 | Weights, licenses, bundle guards, icons, Windows configuration, user guide, and checksum updates |
+| **Total** | **186** | |
 
 The Pack-1 macOS baseline passed 161 of 162 tests using real PySide6.
 The failing test used the pre-`6577273` Duration index and now looks up the
-column by name. The post-change run passed all 170 tests. Case Desk checks run
-offscreen with isolated log and settings files.
+column by name. Case Desk checks run offscreen with isolated log and settings files.
 
 Live-camera verification of the completed Case Desk is pending. That pass
 covers Start/Stop and Retry on hardware, video labels and the `[analysis]`

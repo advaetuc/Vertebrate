@@ -30,7 +30,9 @@ falls. See [`CONTEXT.md`](CONTEXT.md) for architecture and agent rules and
 | Partly visible after a fall | Same-person duplicate boxes merged, joint-based matching, unjudged posture keeps the streak (one fall stays one person and one fall). Live camera retest pending |
 | Fall video | Rolling segments (deleted without a fall), recording extended until the fall ends, local H.264 compression under 8 MB, sent with the end-of-fall message or as a follow-up after urgent alerts, Fall video card with Clear video cache. Live camera and Discord retest pending |
 | Packaging Pack-1 | `paths.py` selects bundle resources and writable data. Windowed diagnostics go to `logs/vertebrate.log` under the data root. Frozen launches default fall video off |
-| Automated checks | On macOS with real PySide6, the baseline passed 161 of 162 tests. Pack-1 corrected the stale Duration column index in the Fall Log test and added eight path tests. The post-change run passed all 170 |
+| Packaging Packs 2–5 | Build scripts and validation tools are in [packaging](packaging/README.md). Both scripts refresh `dist/SHA256SUMS.txt`. Windows x64 build and frozen smoke validation are pending |
+| macOS 0.1.0 demo | 663.458 MB unpacked, 227.687 MB zipped. Frozen smoke 8/8, extracted bundle and signature checks passed. [Results](packaging/validation/smoke-results-macos-2026-12-03.md) |
+| Automated checks | 186 tests passed on macOS with real PySide6. Manual clean-machine matrix pending |
 
 ## Do these first
 
@@ -44,12 +46,14 @@ falls. See [`CONTEXT.md`](CONTEXT.md) for architecture and agent rules and
    (`FALL CONFIRMED (<pattern>)`), B's label (`- near #<A>`), the Cases card,
    the banner, the Fall log row (Time, Priority, Type, Duration, Help, Ended by),
    and the Discord message. Keep the terminal's `[analysis]` #… line.
-3. Continue package tooling in Pack-2.
+3. Run the [release checklist](packaging/validation/release-checklist.md) on
+   clean machines. Build and smoke-test the Windows x64 ZIP on Windows.
 
 ## Recent changes (newest first)
 
 | When | Change |
 |---|---|
+| 3 Dec | Pack-5 dependency trimming, release checksums and validation checklist |
 | 3 Dec | Pack-1 path split, windowed log and frozen fall-video default |
 | 30 Nov | Fall video clip trimmed to 5 s before to 10 s after the fall (`CLIP_BEFORE_S`, `CLIP_AFTER_S`); only that window is compressed and sent, the rest of the recording is deleted; `tests/test_fall_video.py` now 17. |
 | 30 Nov | Fall video: new `app_modules/recorder.py` (`FallRecorder`, `compress_clip()`, `ClipMatcher`, `cache_size()`, `clear_cache()`); `CameraThread(recorder=)` feeds annotated frames; `DiscordNotifier.send(file_path=)` with `multipart_body()`, 413 fallback, `idle`; `video_embed()`; `MainWindow` Fall video card (toggle, interval, cache size, Clear video cache), `clip_ready` signal, end-of-fall messages wait for the video; `tests/test_fall_video.py` (15). |

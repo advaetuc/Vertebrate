@@ -1,4 +1,5 @@
 """CLI checks for the packaging guards and reproducible icon generator."""
+import hashlib
 import shutil
 import subprocess
 import sys
@@ -54,6 +55,21 @@ class ScriptTestCase(unittest.TestCase):
 
 
 class PackagingScriptTest(ScriptTestCase):
+    def test_update_checksums_refreshes_replaced_zip_and_keeps_other_platform(self):
+        mac = self.workspace / "Vertebrate-macos-arm64-0.1.0.zip"
+        win = self.workspace / "Vertebrate-win-x64-0.1.0.zip"
+        mac.write_bytes(b"old macOS archive")
+        win.write_bytes(b"Windows archive")
+        (self.workspace / "unrelated.zip").touch()
+        result = self.run_script("update_checksums.py", self.workspace)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+        mac.write_bytes(b"new macOS archive")
+        result = self.run_script("update_checksums.py", self.workspace)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        expected = [f"{hashlib.sha256(path.read_bytes()).hexdigest()}  {path.name}" for path in (mac, win)]
+        self.assertEqual((self.workspace / "SHA256SUMS.txt").read_text().splitlines(), expected)
+
     @unittest.skipUnless(WEIGHTS.is_file(), "Local model weights are needed for this check")
     def test_verify_real_weights_at_default_path(self):
         result = self.run_script("verify_weights.py")

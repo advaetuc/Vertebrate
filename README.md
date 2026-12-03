@@ -104,7 +104,20 @@ not treat a lying person whose legs it cannot see as standing up — so the fall
 stays one person and one fall, labelled `Partly visible` on the frames where
 the posture cannot be judged.
 
-## Quickstart · Windows 11 x64 or macOS
+## Packaged builds
+
+Build an internal demo ZIP on the target OS with
+`packaging/macos/build-macos.sh` or `packaging\windows\build-win.ps1`.
+The build uses `.venv-build`, checks the weights and bundle, runs the frozen
+smoke test, and writes the ZIP and `SHA256SUMS.txt` under `dist/`.
+Extract the ZIP and read `README-FIRST.txt` beside the app.
+The [verified macOS 0.1.0 demo](packaging/validation/smoke-results-macos-2026-12-03.md)
+is 663.458 MB unpacked and 227.687 MB zipped. Windows x64 builds and manual
+clean-machine validation are pending.
+See the [packaging guide](packaging/README.md) and
+[release checklist](packaging/validation/release-checklist.md).
+
+## Source quickstart · Windows 11 x64 or macOS
 
 Use **Python 3.12** and a webcam. From the repository directory:
 
@@ -461,6 +474,7 @@ reading?** for the signs behind the estimate. After an event ends, the
 ```text
 app.py                       Launcher
 app_modules/                 All application code
+packaging/                   macOS and Windows build and release tooling
 tests/                       Automated tests (unittest, no camera)
 tools/                       Offline pose extraction and replay (not used by the app)
 AGENTS.md                    Entry point for coding agents

@@ -65,12 +65,16 @@ if [[ -n "${VERTEBRATE_SIGN_ID:-}" ]]; then
 fi
 codesign "${sign_args[@]}" "$app"
 codesign --verify --deep --strict "$app"
-"$build_python" packaging/scripts/check_bundle.py "$app" --max-mb 900 --platform macos
+"$build_python" packaging/scripts/check_bundle.py "$app" --max-mb 700 --platform macos
 
 zip_work=$(mktemp -d dist/.vertebrate-zip.XXXXXX)
 trap 'rm -rf "$zip_work"' EXIT
 ditto -c -k --keepParent "$app" "$zip_work/Vertebrate.zip"
 zip -q -j "$zip_work/Vertebrate.zip" packaging/README-FIRST.txt
+if (( $(stat -f %z "$zip_work/Vertebrate.zip") > 320000000 )); then
+    echo "Release ZIP exceeds the 320 MB limit." >&2
+    exit 1
+fi
 mv -f "$zip_work/Vertebrate.zip" "$zip"
-shasum -a 256 "$zip"
+"$build_python" packaging/scripts/update_checksums.py dist
 "$build_python" -c 'import sys; from pathlib import Path; path = Path(sys.argv[1]); print(f"ZIP size: {path.stat().st_size / 1e6:.3f} MB")' "$zip"

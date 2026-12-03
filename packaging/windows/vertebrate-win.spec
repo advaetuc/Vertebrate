@@ -4,6 +4,18 @@ from pathlib import Path
 
 from PyInstaller.utils.hooks import collect_submodules, copy_metadata
 
+TRIM_EXCLUDES = [
+    "matplotlib",
+    "polars",
+    # Exclude Python bindings only. PyInstaller still collects linked Qt libraries.
+    "PySide6.QtWebEngineCore",
+    "PySide6.QtWebEngineWidgets",
+    "PySide6.Qt3DCore",
+    "PySide6.QtQuick",
+    "PySide6.QtQml",
+    "PySide6.QtDesigner",
+]
+
 root = Path(SPECPATH).resolve().parents[1]
 build_smoke = os.environ.get("VERTEBRATE_BUILD_SMOKE") == "1"
 icon = str(root / "packaging/assets/vertebrate.ico")
@@ -19,7 +31,7 @@ analysis_options = {
     ] + copy_metadata("torchvision"),
     # The upstream hook collects Ultralytics' YAML. YOLO is a lazy import.
     "hiddenimports": collect_submodules("app_modules") + ["ultralytics", "certifi", "ultralytics.models"],
-    "excludes": ["tkinter", "IPython", "pytest", "torch.fx.passes.tests"],
+    "excludes": ["tkinter", "IPython", "pytest", "torch.fx.passes.tests"] + TRIM_EXCLUDES,
     "module_collection_mode": {"torch._inductor.runtime": "pyz"},
 }
 
