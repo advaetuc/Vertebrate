@@ -1,0 +1,5 @@
+# Python 3.12 on Windows x64. Runtime pins include the PyTorch CPU index.
+-r ../../requirements.txt
+certifi==2026.11.20
+pyinstaller==6.22.3
+pyinstaller-hooks-contrib==2026.10

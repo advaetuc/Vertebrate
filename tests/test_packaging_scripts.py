@@ -11,6 +11,34 @@ SCRIPTS = ROOT / "packaging" / "scripts"
 WEIGHTS = ROOT / "models" / "yolo11n-pose.pt"
 
 
+class WindowsPackagingConfigTest(unittest.TestCase):
+    def test_windows_spec_compiles(self):
+        spec = ROOT / "packaging" / "windows" / "vertebrate-win.spec"
+        compile(spec.read_text(encoding="utf-8"), str(spec), "exec")
+
+    def test_windows_build_pins_match_macos(self):
+        windows = ROOT / "packaging" / "windows" / "requirements-build-win.txt"
+        macos = ROOT / "packaging" / "macos" / "requirements-build-macos.txt"
+        win_lines = windows.read_text(encoding="utf-8").splitlines()
+        mac_lines = macos.read_text(encoding="utf-8").splitlines()
+        self.assertIn("-r ../../requirements.txt", win_lines)
+        for package in ("certifi", "pyinstaller", "pyinstaller-hooks-contrib"):
+            with self.subTest(package=package):
+                prefix = f"{package}=="
+                windows_pin, = (line for line in win_lines if line.startswith(prefix))
+                macos_pin, = (line for line in mac_lines if line.startswith(prefix))
+                self.assertGreater(len(windows_pin), len(prefix))
+                self.assertEqual(windows_pin, macos_pin)
+
+    def test_readme_first_covers_boundaries_data_and_recording(self):
+        guide = (ROOT / "packaging" / "README-FIRST.txt").read_text(encoding="utf-8").casefold()
+        for notice in ("local vision prototype", "not a medical device", "emergency dispatch service",
+                       r"%localappdata%\vertebrate", "~/library/application support/vertebrate",
+                       "removing the app keeps the fall log", "default to off", "record and send fall video"):
+            with self.subTest(notice=notice):
+                self.assertIn(notice, guide)
+
+
 class ScriptTestCase(unittest.TestCase):
     def setUp(self):
         self.workspace = Path(self.enterContext(tempfile.TemporaryDirectory()))

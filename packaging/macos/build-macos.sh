@@ -70,6 +70,7 @@ codesign --verify --deep --strict "$app"
 zip_work=$(mktemp -d dist/.vertebrate-zip.XXXXXX)
 trap 'rm -rf "$zip_work"' EXIT
 ditto -c -k --keepParent "$app" "$zip_work/Vertebrate.zip"
+zip -q -j "$zip_work/Vertebrate.zip" packaging/README-FIRST.txt
 mv -f "$zip_work/Vertebrate.zip" "$zip"
 shasum -a 256 "$zip"
 "$build_python" -c 'import sys; from pathlib import Path; path = Path(sys.argv[1]); print(f"ZIP size: {path.stat().st_size / 1e6:.3f} MB")' "$zip"

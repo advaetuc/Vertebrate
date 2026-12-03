@@ -74,6 +74,17 @@ that executable before archiving. The internal build uses Apple's ad-hoc
 signature. Set `VERTEBRATE_SIGN_ID` to a Developer ID identity for a signed
 build.
 
+## Windows x64 build
+
+```powershell
+.\packaging\windows\build-win.ps1
+```
+
+Run on Windows x64 with the Python 3.12 launcher. The script uses
+`.venv-build` and produces `dist\Vertebrate-win-x64-0.1.0.zip` and its SHA-256
+checksum file. Set `VERTEBRATE_CONSOLE=1` for a diagnostic console build.
+Both release ZIPs include `README-FIRST.txt` beside the app.
+
 ## Workflow
 
 1. **Pack-1** verifies the source baseline, splits resources from writable
