@@ -28,13 +28,13 @@ events today, location, alarm settings and caregiver alerts. It has a
 live location/time watermark on a dark plate, a reticle that reacts to the
 monitoring state, and a fixed-height banner that shows fall priority and a
 steady **Local alarm** while the siren rings. It looks the same on Windows and
-macOS. Inference runs
-locally on the CPU. The application does not upload or record webcam footage;
-the only optional network use is a text alert to caregivers on Discord.
+macOS. Inference runs locally on the CPU. Optional Discord alerts can
+include a clip when fall video is enabled.
 
 ### Code map
 
 - `app.py` — executable entry point.
+- `app_modules/paths.py` — locates bundled resources and writable app data.
 - `app_modules/mainwindow.py` — connects the interface, camera, location, fall log, and alarm.
 - `app_modules/camerathread.py`, `locationfeed.py`, `falllog.py`, and `alarmsound.py` — background camera, location, logging, and alarm components.
 - `app_modules/caregivers.py` — optional Discord caregiver alerts: sender, message format and setup window.
@@ -141,6 +141,15 @@ Privacy & security > Camera*; macOS: *System Settings > Privacy & Security >
 Camera* for your terminal or editor), then click **Retry** in the banner. A
 stalled driver is reported while the window remains responsive.
 
+### App data folder
+
+Development runs use `<repo>/runtime` (Git-ignored). Frozen builds use
+`%LOCALAPPDATA%\Vertebrate` on Windows and
+`~/Library/Application Support/Vertebrate` on macOS. Set
+`VERTEBRATE_DATA_DIR` to override the folder in either mode.
+Frozen windowed launches without stderr write diagnostics to
+`logs/vertebrate.log` inside this folder.
+
 ### Focus mode and keyboard shortcuts
 
 Use **Focus mode** in the header to replace the sidebar with a 56 px rail and
@@ -173,8 +182,9 @@ Every confirmed alert is logged with the date and time it was detected, when
 it ended, how long it lasted, the location, and why it ended (posture cleared,
 camera stopped, error, app closed). Click **Fall log** to see this device's
 history; a fall happening now appears live at the top. Each computer keeps its
-own file, `runtime/logs/falls/<device-name>.csv`, which opens in Excel or
-Numbers. No images or video are saved.
+own CSV at `logs/falls/<device-name>.csv` under the app data folder,
+which opens in Excel or Numbers. The table shows Time, Priority, Type,
+Duration, Help and Ended by.
 
 Use the priority chips to filter history. **Recovered** includes events
 ending with Got up and displays their recorded priority. Select a row to
@@ -183,8 +193,8 @@ location, and pattern signs.
 
 **Clearing the log:** the Fall log window's **Clear log…** button removes all
 recorded falls from the list after you confirm (Cancel is the default). The old
-file is not deleted: it is moved to `runtime/logs/falls/cleared/` with the date
-and time in its name, so it can be restored by moving it back. A fall that is
+file moves to the `cleared/` subfolder with a dated name. Move it back to
+restore the log. A fall that is
 being detected at that moment is not affected and is logged when it ends.
 
 ### Local alarm
@@ -200,8 +210,9 @@ this device; to also reach people elsewhere, set up caregiver alerts.
 
 ### Fall video
 
-While monitoring, Vertebrate records the camera in segments (30 s by default;
-**Fall video** card in the sidebar). A segment in which nobody fell is deleted
+**Record and send fall video** starts off in a fresh packaged installation
+and starts on in development. Use the **Fall video** card to change it.
+When enabled, Vertebrate records the camera in segments (30 s by default). A segment in which nobody fell is deleted
 as soon as it ends. If a fall is confirmed, the recording does not stop at the
 end of the segment: it goes on until the fall is over. Only the part from
 **5 seconds before the fall to 10 seconds after it** (about 15 s) is then cut
@@ -215,7 +226,7 @@ recording is deleted:
 - A Check or Recovered message (sent when the fall ends) waits for the video
   and carries it.
 
-Clips stay in `runtime/cache/recordings/` (Git-ignored); the card shows how much
+Clips stay in `cache/recordings/` under the app data folder. The card shows how much
 space they use, and **Clear video cache** deletes them (after asking; a
 recording in progress and a video still being sent are kept). Untick **Record
 and send fall video** to record nothing. This sends video of the person who fell
@@ -257,11 +268,11 @@ Expand **Caregiver alerts** to see the latest timestamped send receipt.
    channel ID), optionally add a ping such as `@here` or `<@&role-id>`, press
    **Send test message**, then **Save**.
 
-**Fixed channel (current setup).** If `runtime/config/discord_webhook.txt`
-holds a webhook URL, alerts are always on and go to that channel, with no ping; the sidebar button becomes **Send test message**. To
+**Fixed channel (current setup).** If `config/discord_webhook.txt` under
+the app data folder holds a webhook URL, alerts are always on and go to that channel, with no ping; the sidebar button becomes **Send test message**. To
 change the channel, replace the URL in that file and restart the app; delete
-the file to go back to the in-app setup. `runtime/` is Git-ignored, so the URL
-is never pushed. Each alert's result is also printed in the terminal, e.g.
+the file to go back to the in-app setup. Each alert's result is also printed
+in the terminal, e.g.
 `[caregivers] urgent alert delivered`.
 
 The in-app settings are saved on this computer only, never in the project folder or
@@ -400,8 +411,8 @@ Expand **Stats & Location** for detector FPS, people in view, posture events
 today, and location. The header **Diagnostics** button opens a 30-second FPS
 graph, median model time, history frame count, and the saved **Motion** toggle.
 The terminal prints detector timing every 10 seconds as `[performance] …`, and each camera session
-adds one row to `runtime/logs/performance/<device>.csv` (median and slowest
-rate, model time, frame size, system). Numbers only; never images.
+adds one row to `logs/performance/<device>.csv` under the app data folder
+(median and slowest rate, model time, frame size, system). Numbers only; never images.
 
 Each tracked person also keeps their last 8 seconds of keypoints. Positions are
 measured in torso lengths (shoulders to hips), so a movement means the same
@@ -431,10 +442,8 @@ reading?** for the signs behind the estimate. After an event ends, the
   `[analysis] #1: sudden (0.52 s), pattern slip [...]; priority urgent; body
   scale 91 px (standing frames); others: #2 3.1 torso lengths away (nearby)`.
   Send this line when reporting a wrong label.
-- **Automated tests** (136 tests, including offscreen Qt GUI tests; the 88
-  Fall Engine v2 replay, tracking, stillness, kinematics, triage and
-  notification tests are new and not yet run on macOS), from the project
-  folder:
+- **Automated tests** include Fall Engine v2, path selection and offscreen Qt.
+  Run from the project folder.
   `.venv/bin/python -m unittest discover -s tests -v` on macOS, or
   `.venv\Scripts\python.exe -m unittest discover -s tests -v` on Windows.
   Live-camera verification of the completed Case Desk is pending.
@@ -466,10 +475,10 @@ THIRD_PARTY_NOTICES.md       Dependency and model license scope
 models/                      Local weights and provenance
 docs/
   PROJECT_GUIDE.md           Project walkthrough
-  FALL_ENGINE_BLUEPRINT_FINAL_V2.md  Fall Engine v2 plan; Phase 0 built
+  FALL_ENGINE_BLUEPRINT_FINAL_V2.md  Fall Engine v2 plan; Phases 0–5 implemented
   acknowledgements/          Project acknowledgement letter
 data/videos/                 Optional local-only footage (Git-ignored)
-runtime/                     Logs, settings, webhook file; Git-ignored
+runtime/                     Development app data; Git-ignored
 .archive/                    Optional local-only backups (Git-ignored)
 ```
 

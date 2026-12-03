@@ -12,7 +12,7 @@ class FallLog:
     What the person did afterwards (moved, lay still, got up) is recorded from
     the camera thread's post-fall reports (note_aftermath), with who else was
     nearby and who came to help. One row is appended
-    per finished event. The file lives in runtime/logs/falls/<device>.csv and
+    per finished event. The file lives in DATA_DIR/logs/falls/<device>.csv and
     opens directly in Excel or Numbers.
     """
 
@@ -248,8 +248,8 @@ class FallLog:
             writer.writerows(old_rows)
 
     def clear(self) -> Path | None:
-        """Clear the log: the file is moved to runtime/logs/falls/cleared/ as a
-        dated backup, so the list starts empty but nothing is lost by mistake.
+        """Move the file to the fall log folder's cleared/ subfolder as a
+        dated backup and start the list empty.
         An ongoing fall is kept and written to the fresh log when it ends.
         Returns the backup's path, or None if there was nothing to clear or it
         failed (then last_error says why)."""

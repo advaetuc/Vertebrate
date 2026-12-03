@@ -1,6 +1,6 @@
 # VERTEBRATE — Handoff State
 
-**As of:** 29 Nov 2026 · **Branch:** `main`
+**As of:** 3 Dec 2026 · **Branch:** `build`
 
 All six Case Desk phases are implemented. The completed UI passed the
 offscreen Qt regression suite on macOS. Live-camera verification of that UI
@@ -21,37 +21,36 @@ falls. See [`CONTEXT.md`](CONTEXT.md) for architecture and agent rules and
 | Case Desk Phase 4 | Alarm ring, collapsible cards, delivery receipts and diagnostics verified offscreen |
 | Case Desk Phase 3 | Spine, priority ladder, per-person case rows and Fall log link verified offscreen |
 | Case Desk Phase 2 | State-reactive reticle, high-contrast watermark and fixed-height banner verified offscreen |
-| Fall Engine v2 Phase 0 | Stale post-fall watch fixed; `tools/extract_poses.py` and `tools/replay.py` built. Not committed; not yet run on macOS |
-| Fall Engine v2 Phase 1 | Box gate `DET_CONF_MIN` 0.45, keypoint confidence masking in the pose history, `MIN_TRACK_HITS` 3 for bystanders, multi-anchor fall-aware matching. Not committed; not yet run on macOS or a camera |
-| Fall Engine v2 Phase 2 | Core-weighted movement with a jitter floor, 0.35 s time debounce, stillness reset only on 1.2 s or a 0.35 core shift. Not committed; not yet run on macOS or a camera |
-| Fall Engine v2 Phase 3 | `kinematics.py`; partition-complete descent with `v_hip_peak` / `omega_peak` / `view_quality`; ternary patterns (no hands tie-break, front-on abstains); chest needs a lean or slowing walk. Not committed; not yet run on macOS or a camera |
-| Fall Engine v2 Phase 4 | Pure monotonic `priority_of()` (Check only on positive evidence; collapse Critical after 4 s still, chest after 8 s), `critical_basis`, `posture_now`, 1.5 s downgrade dwell in `PostFallWatch`, exhaustive monotonic safety test. Not committed; not yet run on macOS or a camera |
-| Fall Engine v2 Phase 5 | One caregiver message per person-fall: pure `notifypolicy.NotifyPlanner` (Critical at once or after 10 s for kinetics, Urgent at the siren or 30 s cap, Check / Recovered at the end, unknown on camera stop), `notification_embed()`, `MainWindow` wiring; old message kinds and `_start_pending` removed. Not committed; not yet run on macOS, a camera or Discord |
-| Partly visible after a fall | Same-person duplicate boxes merged, joint-based matching, unjudged posture keeps the streak (one fall stays one person and one fall). Not committed; not yet run on macOS or a camera |
-| Fall video | Rolling segments (deleted without a fall), recording extended until the fall ends, local H.264 compression under 8 MB, sent with the end-of-fall message or as a follow-up after urgent alerts, Fall video card with Clear video cache. Not committed; not yet run on macOS, a camera or Discord |
-| Automated checks | The original 48 tests and bytecode compilation passed on macOS. The new Fall Engine v2 tests passed only in a Linux sandbox with a stand-in for PySide6; after Phase 5 no Qt test module (`test_ui_*`, `test_frame_signal.py`, `test_notify_window.py`) has been run |
+| Fall Engine v2 Phase 0 | Stale post-fall watch fixed; `tools/extract_poses.py` and `tools/replay.py` built |
+| Fall Engine v2 Phase 1 | Box gate `DET_CONF_MIN` 0.45, keypoint confidence masking in the pose history, `MIN_TRACK_HITS` 3 for bystanders, multi-anchor fall-aware matching. Live camera retest pending |
+| Fall Engine v2 Phase 2 | Core-weighted movement with a jitter floor, 0.35 s time debounce, stillness reset only on 1.2 s or a 0.35 core shift. Live camera retest pending |
+| Fall Engine v2 Phase 3 | `kinematics.py`; partition-complete descent with `v_hip_peak` / `omega_peak` / `view_quality`; ternary patterns (no hands tie-break, front-on abstains); chest needs a lean or slowing walk. Live camera retest pending |
+| Fall Engine v2 Phase 4 | Pure monotonic `priority_of()` (Check only on positive evidence; collapse Critical after 4 s still, chest after 8 s), `critical_basis`, `posture_now`, 1.5 s downgrade dwell in `PostFallWatch`, exhaustive monotonic safety test. Live camera retest pending |
+| Fall Engine v2 Phase 5 | One caregiver message per person-fall: pure `notifypolicy.NotifyPlanner` (Critical at once or after 10 s for kinetics, Urgent at the siren or 30 s cap, Check / Recovered at the end, unknown on camera stop), `notification_embed()`, `MainWindow` wiring; old message kinds and `_start_pending` removed. Live camera and Discord retest pending |
+| Partly visible after a fall | Same-person duplicate boxes merged, joint-based matching, unjudged posture keeps the streak (one fall stays one person and one fall). Live camera retest pending |
+| Fall video | Rolling segments (deleted without a fall), recording extended until the fall ends, local H.264 compression under 8 MB, sent with the end-of-fall message or as a follow-up after urgent alerts, Fall video card with Clear video cache. Live camera and Discord retest pending |
+| Packaging Pack-1 | `paths.py` selects bundle resources and writable data. Windowed diagnostics go to `logs/vertebrate.log` under the data root. Frozen launches default fall video off |
+| Automated checks | On macOS with real PySide6, the baseline passed 161 of 162 tests. Pack-1 corrected the stale Duration column index in the Fall Log test and added eight path tests. The post-change run passed all 170 |
 
 ## Do these first
 
-1. Run `.venv/bin/python -m unittest discover -s tests -v` (162 tests; the synthetic matrix takes 1-2 minutes),
-   `.venv/bin/python -m compileall -q app.py app_modules tests tools` and
-   `git diff --check` on macOS, then commit Phases 0-5.
-2. Fall video on a real camera and a test Discord channel: fall (onto a mat),
+1. Fall video on a real camera and a test Discord channel: fall (onto a mat),
    lie still past the 30 s interval, get up. Expect one MP4 of about 15 s
    (5 s before the fall to 10 s after it), playing inline (check the
    `[video] clip ...` line says `avc1`); a 30 s segment without a fall must be
-   deleted from `runtime/cache/recordings/`; try **Clear video cache**.
-3. Camera retest: person A stands fully in view, then falls (onto a mat); person
+   deleted from `cache/recordings/` under the data root; try **Clear video cache**.
+2. Camera retest: person A stands fully in view, then falls (onto a mat); person
    B stands about two body lengths away. Check A's label
    (`FALL CONFIRMED (<pattern>)`), B's label (`- near #<A>`), the Cases card,
-   the banner, the Fall log row (Priority, Type, After the fall, Help) and the
-   Discord message. Keep the terminal's `[analysis] #…` line.
-4. Check whether GitHub has the latest `main` commits and push if needed.
+   the banner, the Fall log row (Time, Priority, Type, Duration, Help, Ended by),
+   and the Discord message. Keep the terminal's `[analysis]` #… line.
+3. Continue package tooling in Pack-2.
 
 ## Recent changes (newest first)
 
 | When | Change |
 |---|---|
+| 3 Dec | Pack-1 path split, windowed log and frozen fall-video default |
 | 30 Nov | Fall video clip trimmed to 5 s before to 10 s after the fall (`CLIP_BEFORE_S`, `CLIP_AFTER_S`); only that window is compressed and sent, the rest of the recording is deleted; `tests/test_fall_video.py` now 17. |
 | 30 Nov | Fall video: new `app_modules/recorder.py` (`FallRecorder`, `compress_clip()`, `ClipMatcher`, `cache_size()`, `clear_cache()`); `CameraThread(recorder=)` feeds annotated frames; `DiscordNotifier.send(file_path=)` with `multipart_body()`, 413 fallback, `idle`; `video_embed()`; `MainWindow` Fall video card (toggle, interval, cache size, Clear video cache), `clip_ready` signal, end-of-fall messages wait for the video; `tests/test_fall_video.py` (15). |
 | 29 Nov | Partly visible fall fix (`tracking.py`): when the legs or head are hidden after a fall, a whole-body box and a visible-joints box of the same person no longer become two IDs (`same_person_duplicates()`), tracks also match on remembered joint positions, and a lying frame with hidden legs no longer resets the streak (`posture_unjudged()`, history state `partial`); `annotate()` counts a person once; replay counts hits once per frame; `tests/test_partial_view.py` (9). Synthetic repro: 14 of 16 runs gave 2-4 IDs / falls before, 0 after. |
@@ -70,7 +69,7 @@ falls. See [`CONTEXT.md`](CONTEXT.md) for architecture and agent rules and
 | 29 Nov | Reconciled the workspace and testing docs and added root agent instructions. |
 | 29 Nov | Protected active tests and docs in `cleanup-legacy.ps1` and restored the Windows CPU PyTorch and torchvision pins in `requirements.txt`. |
 | 29 Nov | Fixed the `gradual_pattern()` KeyError and added regression tests for missing wrists and sparse hip visibility. |
-| 25 Nov | Clear log with confirmation; old log moved to `runtime/logs/falls/cleared/` |
+| 25 Nov | Clear log with confirmation; old log moved to the fall log folder's `cleared/` subfolder |
 | 25 Nov | Urgency meter replaces the evidence meter |
 | 25 Nov | **Fix:** `frame_ready`'s analysis argument `dict` → `object` — as a QVariantMap the int-keyed reports arrived empty, so fall type, priority and people nearby never reached the window, log or Discord |
 | 25 Nov | Bystanders found near someone never seen standing; labels explain an unclear type; `[analysis]` console line; `tests/` added |
@@ -110,15 +109,18 @@ Full list with evidence: *Current known limitations* in `CONTEXT.md`.
    run the camera retest above with a real Discord channel to see the one
    message per fall.
 2. Record a few safe staged falls of each kind and check the labels.
-3. Before any demo, check `runtime/logs/performance/`: the slowest frame rate
+3. Before any demo, check `logs/performance/` under the app's data root: the slowest frame rate
    should stay above about 8 fps.
 
 ## Secrets and local files
 
-- `runtime/config/discord_webhook.txt` holds the Discord webhook URL. `runtime/`
-  is Git-ignored. Never commit, print or share it.
-- Logs: `runtime/logs/falls/` (fall log + `cleared/` backups),
-  `runtime/logs/performance/`.
+- `app_modules/paths.py` selects the data root. Development uses the
+  Git-ignored `<repo>/runtime`. Frozen Windows uses `%LOCALAPPDATA%\Vertebrate`
+  and frozen macOS uses `~/Library/Application Support/Vertebrate`.
+  `VERTEBRATE_DATA_DIR` overrides all three.
+- Under the data root, `config/discord_webhook.txt` holds the secret webhook.
+  Never commit, print or share it. Logs live in `logs/falls/` (including
+  `cleared/` backups) and `logs/performance/`.
 - Weights `yolo11n-pose.pt` (root or `models/`) and the URFD clips are local
   only.
 

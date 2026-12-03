@@ -14,6 +14,7 @@ from .diagnostics import DiagnosticsPopover
 from .fallanalysis import HISTORY_SECONDS, PRIORITY_STYLE
 from .falllog import FallLog
 from .notifypolicy import NotifyPlanner, NotifySnapshot
+from .paths import is_frozen
 from .recorder import (RECORD_INTERVAL_RANGE, RECORD_INTERVAL_S, RECORDINGS_DIR, ClipMatcher, FallRecorder,
                        cache_size, clear_cache)
 from .falllogdialog import FallLogDialog
@@ -454,7 +455,7 @@ class MainWindow(QMainWindow):
         self.video_toggle.setAccessibleName("Record and send fall video")
         self.video_toggle.setToolTip("Records in segments; keeps only those with a fall, compresses them and "
                                      "sends them to Discord. Segments without a fall are deleted.")
-        self.video_toggle.setChecked(self._setting_bool("video/enabled", True))
+        self.video_toggle.setChecked(self._setting_bool("video/enabled", not is_frozen()))
         self.video_toggle.toggled.connect(self._video_settings_changed)
         layout.addWidget(self.video_toggle)
         row = QHBoxLayout()

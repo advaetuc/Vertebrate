@@ -411,8 +411,8 @@ class FallLogDialog(QDialog):
         box.setIcon(QMessageBox.Icon.Warning)
         box.setWindowTitle("Clear fall log")
         box.setText(f"Clear all {count} recorded fall{'s' if count != 1 else ''} from this log?")
-        details = ("The list will start empty. A backup copy is kept in "
-                   "runtime/logs/falls/cleared/ in case you need it later.")
+        details = ("The list will start empty. A dated backup is kept in the "
+                   "cleared subfolder of the fall log folder.")
         if self.log.current is not None:
             details += " The fall being detected now is not affected; it is logged when it ends."
         box.setInformativeText(details)

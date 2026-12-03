@@ -11,7 +11,7 @@ Uses existing local YOLO weights; does not download weights or upload footage.
 The live view carries a location/time watermark: a serial GPS receiver is used
 when one is found, otherwise the operating system's location service (its own
 GPS chip if the device has one, else Wi-Fi/network positioning).
-Confirmed fall alerts are logged per device to runtime/logs/falls/<device>.csv
+Confirmed fall alerts are logged per device under DATA_DIR/logs/falls/
 (times, duration, location; never images) and listed by the Fall log button.
 If a fall lasts longer than the user-set delay, a siren rings on this device
 until the person gets up or someone presses Silence.
@@ -22,8 +22,6 @@ from collections import deque
 from datetime import datetime
 
 from pathlib import Path
-
-APP_DIR = Path(__file__).resolve().parent.parent
 
 import csv
 
@@ -51,13 +49,18 @@ import urllib.request
 
 import wave
 
+from .paths import data_root, resource_root
+
+APP_DIR = resource_root()
+DATA_DIR = data_root()
+
 os.environ["YOLO_OFFLINE"] = "true"
 
 os.environ["ULTRALYTICS_OFFLINE"] = "1"
 
 os.environ["YOLO_AUTOINSTALL"] = "false"
 
-os.environ["YOLO_CONFIG_DIR"] = str(APP_DIR / "runtime" / "logs" / "standalone-yolo")
+os.environ["YOLO_CONFIG_DIR"] = str(DATA_DIR / "logs" / "standalone-yolo")
 
 import cv2
 
@@ -116,7 +119,7 @@ GPS_WORDS = ("gps", "gnss", "u-blox", "ublox", "nmea", "sirf", "garmin")
 
 SYSTEM_SOURCE = "winrt" if IS_WINDOWS else "corelocation" if IS_MACOS else ""
 
-FALL_LOG_DIR = APP_DIR / "runtime" / "logs" / "falls"  # Git-ignored
+FALL_LOG_DIR = DATA_DIR / "logs" / "falls"
 
 END_GRACE_S = 2.0
 
@@ -133,7 +136,7 @@ ALARM_DEFAULT_S = 30
 
 ALARM_MAX_S = 600
 
-ALARM_SOUND = APP_DIR / "runtime" / "sounds" / "alarm.wav"  # generated
+ALARM_SOUND = DATA_DIR / "sounds" / "alarm.wav"  # generated
 
 if IS_WINDOWS:
     CAMERA_BACKENDS =(cv2.CAP_DSHOW, cv2.CAP_MSMF)  # DirectShow opens faster; MSMF as fallback.

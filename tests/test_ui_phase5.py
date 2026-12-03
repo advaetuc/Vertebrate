@@ -133,7 +133,8 @@ class FallLogDeskTest(unittest.TestCase):
         self.assertTrue(dialog.table.item(0, 0).text().startswith("● LIVE"))
         self.assertEqual(dialog.table.selectionModel().selectedRows()[0].row(), 1)
         selected_item = dialog.table.item(1, 0)
-        live_duration = dialog.table.item(0, 4)
+        duration_column = dialog.COLUMNS.index("Duration")
+        live_duration = dialog.table.item(0, duration_column)
         with patch.object(self.log, "ongoing_seconds", return_value=8), patch.object(
                 self.log, "rows", wraps=self.log.rows) as read:
             dialog._tick()
@@ -141,7 +142,7 @@ class FallLogDeskTest(unittest.TestCase):
         self.assertTrue(dialog.filter_buttons["critical"].isChecked())
         self.assertIs(dialog.table.item(1, 0), selected_item)
         self.assertEqual(dialog.table.selectionModel().selectedRows()[0].row(), 1)
-        self.assertIs(dialog.table.item(0, 4), live_duration)
+        self.assertIs(dialog.table.item(0, duration_column), live_duration)
         self.assertEqual(live_duration.text(), "8 s")
         self.assertEqual(dialog.detail_fields["Event"].text(), fields["Event"])
 

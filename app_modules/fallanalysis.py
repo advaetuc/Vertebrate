@@ -20,7 +20,7 @@ MIN_TORSO_PX = 8.0           # a shorter shoulder-hip distance is too unreliable
 # Frame rate -------------------------------------------------------------------
 FPS_WINDOW_SECONDS = 2.0     # the live rate is measured over this window
 FPS_LOG_EVERY_SECONDS = 10.0 # how often the rate is printed to the terminal
-PERFORMANCE_LOG_DIR = APP_DIR / "runtime" / "logs" / "performance"  # Git-ignored
+PERFORMANCE_LOG_DIR = DATA_DIR / "logs" / "performance"
 PERFORMANCE_FIELDS = (
     "session_start", "seconds", "median_fps", "slowest_fps", "inference_ms", "frames",
     "history_frames", "frame_size", "system", "python", "device",
@@ -260,7 +260,7 @@ class FrameRateMeter:
 
 
 def write_performance_log(device: str, started: datetime, summary: dict, frame_size: str) -> Path | None:
-    """Append one row per camera session to runtime/logs/performance/<device>.csv,
+    """Append one row per camera session to DATA_DIR/logs/performance/<device>.csv,
     so teammates can compare laptops. Numbers only; never images."""
     safe = re.sub(r"[^A-Za-z0-9._-]+", "_", device).strip("._") or "this-device"
     path = PERFORMANCE_LOG_DIR / f"{safe}.csv"

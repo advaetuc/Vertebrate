@@ -2,7 +2,7 @@
 
 The camera thread feeds every annotated frame. Frames are written (MJPEG, on a
 writer thread, so detection never waits on the disk) into segments of
-`interval` seconds under runtime/cache/recordings/ (Git-ignored):
+`interval` seconds under the data root's cache/recordings/ folder:
 
 - no fall confirmed during a segment -> the segment is deleted when it ends
   (it is kept for PREROLL_S more seconds, so a fall right at the start of the
@@ -35,8 +35,9 @@ from typing import Any
 import cv2
 import numpy as np
 
-APP_DIR = Path(__file__).resolve().parent.parent
-RECORDINGS_DIR = APP_DIR / "runtime" / "cache" / "recordings"  # Git-ignored
+from .paths import data_root
+
+RECORDINGS_DIR = data_root() / "cache" / "recordings"
 RECORD_INTERVAL_S = 30.0       # default length of a recording segment
 RECORD_INTERVAL_RANGE = (10, 300)
 RECORD_FPS = 10.0              # frames per second written (the camera runs at about 15)

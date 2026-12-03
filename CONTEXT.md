@@ -2,7 +2,7 @@
 
 **Role:** Repository-specific source of truth for engineers and coding agents.  
 **Active application:** `app.py` (launcher) + the `app_modules/` package.  
-**Reconciled:** 2026-11-29 through Case Desk Phase 6 and Fall Engine v2 Phases 0-3.\
+**Reconciled:** 2026-12-03 through Case Desk Phase 6, Fall Engine v2 Phases 0–5, and packaging Pack-1.\
 **Handoff state:** see `HANDOFF.md` (status, open items, next steps).
 
 This document describes the inspected workspace. It distinguishes active code
@@ -25,16 +25,16 @@ to a per-device fall log, and optionally sent to caregivers on Discord. A local
 siren can ring after a user-set delay.
 
 Everything runs offline on the CPU. Webcam frames stay on the device, except
-that with **Record and send fall video** on (the default) the camera is recorded
-in rolling segments under `runtime/cache/recordings/`, segments without a fall
+that with **Record and send fall video** on the camera is recorded
+in rolling segments under `DATA_DIR/cache/recordings/`, segments without a fall
 are deleted, and a fall's recording is compressed and sent to the caregivers'
 Discord channel. The only optional network use is the Discord alerts (text,
 plus that video). The intended
 audience is developers and demonstrators evaluating a vision prototype; it is
 **not a medical device** and its patterns are not diagnoses.
 
-`app.py` only applies the theme and opens `MainWindow`; all code lives in
-`app_modules/`. The former tracker-based state machine, schemas, storage,
+`app.py` sets up windowed logging, applies the theme and opens `MainWindow`.
+Application code lives in `app_modules/`. The former tracker-based state machine, schemas, storage,
 evaluation pipeline and GUI were removed. A legacy ZIP is available in some
 local workspaces under `.archive/`.
 
@@ -204,7 +204,7 @@ preferring standing frames; `scale_source()` says whether it came from
 `standing`, `lying` or a box-height guess. `annotate(..., timestamp)` passes the
 camera thread's `time.monotonic()` frame time. `FrameRateMeter` measures the
 rate the detector processes (can exceed the displayed rate); each session
-appends a row to `runtime/logs/performance/<device>.csv`, and the terminal
+appends a row to `DATA_DIR/logs/performance/<device>.csv`, and the terminal
 prints `[performance] …` every 10 s.
 
 **Keypoint confidence (Fall Engine v2 Phase 1).** `annotate()` passes each
@@ -409,24 +409,37 @@ lying still.
 There is no database or user record schema. Video is saved only by the fall
 video (see *Fall video*).
 
+`app_modules/paths.py` uses only the standard library. `APP_DIR` is the
+resource root for local model weights. It points to the repository in
+development and to `sys._MEIPASS` in a frozen build. `DATA_DIR` is the writable
+data root.
+
+| Mode | Data root |
+|---|---|
+| Development | `<repo>/runtime` (Git-ignored) |
+| Frozen Windows | `%LOCALAPPDATA%\Vertebrate` |
+| Frozen macOS | `~/Library/Application Support/Vertebrate` |
+| Any mode with an override | `VERTEBRATE_DATA_DIR` |
+
 | Data | Lifetime/location | Notes |
 |---|---|---|
 | Webcam frame | Worker memory | BGR NumPy array, annotated in place |
-| Recording segments | `runtime/cache/recordings/segments/` | MJPEG, 640 px, 10 fps; deleted unless a fall happened; Git-ignored |
-| Fall clips | `runtime/cache/recordings/clips/` | Compressed MP4 ≤ 8 MB, kept after sending until **Clear video cache**; Git-ignored |
+| Recording segments | `DATA_DIR/cache/recordings/segments/` | MJPEG, 640 px, 10 fps; deleted unless a fall happened; Git-ignored |
+| Fall clips | `DATA_DIR/cache/recordings/clips/` | Compressed MP4 ≤ 8 MB, kept after sending until **Clear video cache**; Git-ignored |
 | Model result | One inference iteration | Boxes (conf ≥ 0.45), `keypoints.xy` and `keypoints.conf` |
 | Person tracks | Worker session | ID, box, streak (cap 5), misses, helping flag; dropped after 15 misses |
 | Pose history | Worker session, per track | Last 8 s of keypoints, box, posture state |
 | Post-fall watch | Worker session, per track | `Track.watch`: movement, bystanders, fall type, pattern |
 | Display image | One pending signal | RGB QImage detached with `copy()`; at most one pending |
-| Fall log | `runtime/logs/falls/<device>.csv` | One row per finished fall; Git-ignored |
-| Cleared logs | `runtime/logs/falls/cleared/` | Backups made by Clear log |
-| Performance log | `runtime/logs/performance/<device>.csv` | One row per camera session |
+| Fall log | `DATA_DIR/logs/falls/<device>.csv` | One row per finished fall; Git-ignored |
+| Cleared logs | `DATA_DIR/logs/falls/cleared/` | Backups made by Clear log |
+| Performance log | `DATA_DIR/logs/performance/<device>.csv` | One row per camera session |
 | Alarm delay, Discord settings | `QSettings` ("Vertebrate") | Per user, outside the repository |
-| Fixed Discord webhook | `runtime/config/discord_webhook.txt` | Secret; Git-ignored |
-| Alarm sound | `runtime/sounds/alarm.wav` | Generated siren |
-| Ultralytics settings | `runtime/logs/standalone-yolo/` | Offline settings |
-| Model weights | `yolo11n-pose.pt` at root or `models/` | Root checked first; Git-ignored |
+| Fixed Discord webhook | `DATA_DIR/config/discord_webhook.txt` | Secret; Git-ignored |
+| Alarm sound | `DATA_DIR/sounds/alarm.wav` | Generated siren |
+| Ultralytics settings | `DATA_DIR/logs/standalone-yolo/` | Offline settings |
+| Windowed diagnostics | `DATA_DIR/logs/vertebrate.log` | Frozen launch with no stderr |
+| Model weights | `APP_DIR/yolo11n-pose.pt` or `APP_DIR/models/yolo11n-pose.pt` | Resource root checked first |
 | URFD footage | `data/videos/urfd/` | 100 optional local clips for evaluation; Git-ignored |
 | Pose caches | `runtime/cache/poses/<clip>.npz` | Raw model output per clip from `tools/extract_poses.py`; Git-ignored |
 | Replay results | `runtime/reports/replay.csv` | One row per clip from `tools/replay.py` (default path); Git-ignored |
@@ -453,8 +466,9 @@ Location is the fix at the start (or the first during the event). The device
 name is the host name; each device writes its own file.
 
 The **Fall log** button opens a non-modal `FallLogDialog` with priority
-filters, a seven-column table, and details for the selected event. The live
-event stays above filtered history and its one-second updates preserve the
+filters, a six-column table (Time, Priority, Type, Duration, Help, Ended by),
+and details for the selected event. The live event stays above filtered history
+and its one-second updates preserve the
 selection. The Recovered filter includes events ending with Got up and the
 table displays their recorded priority. The detail card shows timestamps,
 person IDs, alarm and stillness information, help, location, and pattern signs.
@@ -462,8 +476,8 @@ Read errors appear inline with **Retry**. **Open log file location** opens the
 CSV folder.
 Clear log asks first (warning dialog, Cancel default and Escape), then
 `FallLog.clear()` moves the file to
-`runtime/logs/falls/cleared/<device>-cleared-<YYYYmmdd-HHMMSS>.csv` (a rename,
-not a delete) and keeps an ongoing fall, which is written to a fresh file when it
+`DATA_DIR/logs/falls/cleared/<device>-cleared-<YYYYmmdd-HHMMSS>.csv` and keeps
+an ongoing fall, which is written to a fresh file when it
 ends. The dialog's `cleared` signal refreshes the main window's counts.
 Read/write failures are shown in the dialog and printed; they never stop
 monitoring. A fall in progress when the app crashes is not logged.
@@ -563,14 +577,15 @@ fall. Failures never affect detection, logging or the local alarm.
 ### Fall video
 
 `recorder.py` (no Qt). With **Record and send fall video** ticked (Fall video
-card; `QSettings` `video/enabled`, default on; `video/interval_s`, default
+card; `QSettings` `video/enabled`, defaults to on in development and off in
+frozen builds; `video/interval_s`, default
 `RECORD_INTERVAL_S` = 30, 10–300 s), `MainWindow.start_camera()` creates a
 `FallRecorder` and `CameraThread` feeds it every annotated frame (BGR, after
 `annotate()`; the location watermark is not in it). `feed()` never blocks: it
 scales frames to `RECORD_WIDTH` = 640 px, keeps `RECORD_FPS` = 10 slots per
 second (a slow camera's frame fills up to 3 slots so time stays real), and
 queues them (`WRITE_QUEUE` = 64, more are dropped) for a writer thread that
-writes MJPEG segments to `runtime/cache/recordings/segments/`.
+writes MJPEG segments to `DATA_DIR/cache/recordings/segments/`.
 
 - A segment with no confirmed person is deleted when the interval ends (kept
   `PREROLL_S` = 5 s longer, so a fall early in the next segment starts 5 s
@@ -586,7 +601,7 @@ writes MJPEG segments to `runtime/cache/recordings/segments/`.
   The clip is shorter when the recording started less than 5 s before the fall
   (camera just started) or stopped less than 10 s after it.
 - That window is compressed on a compressor thread by `compress_clip()`
-  into `runtime/cache/recordings/clips/fall-<time>.mp4`: OpenCV's writer with
+  into `DATA_DIR/cache/recordings/clips/fall-<time>.mp4`: OpenCV's writer with
   the system's H.264 encoder (AVFoundation `avc1` on macOS, Media Foundation
   `H264` on Windows; FFmpeg `mp4v` as a last resort, which Discord may only
   offer as a download). It tries 640 px/10 fps, 480/8, 360/6, 320/5 and then
@@ -646,7 +661,7 @@ resent (three attempts, then the receipt shows Failed).
 
 `allowed_mentions` only allows the ping the user configured. Settings are
 stored with `QSettings` group `caregivers`. If
-`runtime/config/discord_webhook.txt` holds a valid webhook URL,
+`DATA_DIR/config/discord_webhook.txt` holds a valid webhook URL,
 `load_caregiver_config()` returns a **fixed** config: always enabled, no ping; the sidebar button then sends a test message.
 
 ### Location watermark
@@ -677,9 +692,10 @@ the local footage and archives.
 
 ~~~text
 Vertebrate/
-├── app.py                         # Launcher: theme + MainWindow
+├── app.py                         # Launcher: windowed logging, theme, MainWindow
 ├── AGENTS.md                      # Entry point for coding agents
 ├── app_modules/
+│   ├── paths.py                   # Resource and writable data roots (stdlib only)
 │   ├── common.py                  # Imports, constants, posture rules, annotate(), theme
 │   ├── camerathread.py            # CameraThread: capture, model, frame_ready
 │   ├── tracking.py                # PersonTracker, Track, helper exemption
@@ -715,7 +731,7 @@ Vertebrate/
 ├── cleanup-legacy.ps1             # Migration utility; -Apply is destructive
 ├── docs/
 │   ├── PROJECT_GUIDE.md           # Project walkthrough
-│   ├── FALL_ENGINE_BLUEPRINT_FINAL_V2.md  # Fall Engine v2 plan (Phases 0-5); only Phase 0 is built
+│   ├── FALL_ENGINE_BLUEPRINT_FINAL_V2.md  # Fall Engine v2 plan (Phases 0–5 implemented)
 │   └── acknowledgements/          # Clinic acknowledgement letter (PDF)
 ├── output/
 │   └── pdf/
@@ -801,15 +817,16 @@ ASCII. Emit readable errors and release owned resources in `finally`.
 ### Error handling and logging
 
 The worker catches runtime exceptions and emits type/message; the GUI shows the
-error and restores controls. There is no global exception framework or rotating
-app log. Diagnostic lines go to stderr: `[analysis]` (one per fall),
-`[performance]` (every 10 s and per session), `[caregivers]` (every alert).
+error and restores controls. Diagnostics go to stderr, including `[analysis]`,
+`[performance]`, `[video]`, and `[caregivers]`. When a frozen launch has no
+stderr, the launcher appends stdout and stderr to
+`DATA_DIR/logs/vertebrate.log` in UTF-8 with line buffering.
 Do not suppress failures that could leave the camera open or the UI stuck.
 
 ### State and security
 
 The only secrets are the Discord webhook URL / bot token: in
-`runtime/config/discord_webhook.txt` (Git-ignored) or the user's `QSettings`.
+`DATA_DIR/config/discord_webhook.txt` or the user's `QSettings`.
 Never commit them, print them or paste them into issues or chats. Do not add
 cloud inference, telemetry, analytics or dispatch without an explicit scope
 change. Keep offline flags set before importing Ultralytics. Never pass missing
@@ -882,21 +899,13 @@ Automated tests use `unittest` and need no camera:
 | `tests/test_notify_policy.py` | 19 | Phase 5 planner (pure, injected clock): one send per person-fall in every scenario; end outcomes (standing Recovered, sitting / lying / unknown Check, stored posture after the watch expires); Urgent at the siren and at the 30 s cap; Urgent ending early; kinetic Critical after 10 s with cancel, restart and `critical_basis` None during the dwell; stillness Critical at once; Check promoted at the siren; camera stop; two people; never Recovered on unknown |
 | `tests/test_notify_window.py` | 1 | Offscreen `MainWindow` with a stub notifier: fall confirmation sends nothing; stopping the camera sends one Urgent "outcome unknown" |
 | `tests/test_triage_v2.py` | 19 | Phase 4 priority rules and constants; purity (deterministic, input unchanged); `critical_basis`; exhaustive monotonic safety property (over 50 000 field replacements); unknown flags never open Check; downgrade dwell (immediate upgrades and recovered, 1.5 s hold, reset on re-escalation, held in the live report); `posture_now` lying / sitting / unknown / standing; a 0.4 s stir after critical is not `moved_after_critical` |
-| **Total** | **162** | |
+| `tests/test_paths.py` | 8 | Development and simulated frozen roots, data override, offline import configuration, Qt-free recorder import, and local failure on missing weights |
+| **Total** | **170** | |
 
-The original 48 tests passed on macOS on 29 Nov 2026 using real PySide6. The 97
-Fall Engine v2 and partial-view tests (`test_replay_harness.py`,
-`test_tracking_v2.py`, `test_stillness_v2.py`, `test_kinematics_v2.py`,
-`test_triage_v2.py`, `test_notify_policy.py`, `test_notify_window.py`,
-`test_partial_view.py`, `test_fall_video.py`) have not yet been run with
-the project's macOS environment; all but `test_notify_window.py` (needs real
-PySide6) passed in a Linux sandbox with a stand-in for PySide6, together with
-`test_fall_analysis.py` and `test_fall_log.py`. After Phase 5 the Qt test
-modules (`test_ui_*`, `test_frame_signal.py`, `test_notify_window.py`) have not
-been run at all.
-The Case Desk checks run offscreen with simulated signals and isolated log
-and settings files. Bytecode compilation also passed with
-`.venv/bin/python -m compileall -q app.py app_modules tests`.
+The Pack-1 macOS baseline passed 161 of 162 tests using real PySide6.
+The failing test used the pre-`6577273` Duration index and now looks up the
+column by name. The post-change run passed all 170 tests. Case Desk checks run
+offscreen with isolated log and settings files.
 
 Live-camera verification of the completed Case Desk is pending. That pass
 covers Start/Stop and Retry on hardware, video labels and the `[analysis]`

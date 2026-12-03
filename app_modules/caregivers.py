@@ -22,9 +22,9 @@ NOTIFY_ATTEMPTS = 3
 UPLOAD_TIMEOUT_S = 60  # a message with a fall video may take a while to upload
 VIDEO_UPLOAD_LIMIT = 10 * 1024 * 1024  # Discord's per-file limit without Nitro or boosts
 # Fixed caregiver channel: when this file holds a Discord webhook URL, alerts are
-# always on and go to that channel; the in-app setup is not shown. runtime/ is
-# Git-ignored, so the URL (a secret: anyone with it can post) never reaches GitHub.
-FIXED_WEBHOOK_FILE = APP_DIR / "runtime" / "config" / "discord_webhook.txt"
+# always on and go to that channel; the in-app setup is not shown. The file
+# stays in the writable data directory and contains a secret URL.
+FIXED_WEBHOOK_FILE = DATA_DIR / "config" / "discord_webhook.txt"
 COLOR_FALL, COLOR_ALARM, COLOR_ENDED, COLOR_TEST = 0xFF8A4C, 0xF04452, 0x34D399, 0x2DD4BF
 COLOR_CRITICAL = 0xB0102A  # no movement after a fall: deeper red than the alarm
 
