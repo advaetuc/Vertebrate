@@ -24,7 +24,8 @@ priority (Critical / Urgent / Check / Recovered) shown in the window, written
 to a per-device fall log, and optionally sent to caregivers on Discord. A local
 siren can ring after a user-set delay.
 
-Everything runs offline on the CPU. Webcam frames stay on the device, except
+Pose inference runs offline on the CPU or through optional OpenVINO on Windows x64.
+Webcam frames stay on the device, except
 that with **Record and send fall video** on the camera is recorded
 in rolling segments under `DATA_DIR/cache/recordings/`, segments without a fall
 are deleted, and a fall's recording is compressed and sent to the caregivers'
@@ -128,12 +129,14 @@ diagnosis". The thresholds were checked on synthetic stick-figure falls only.
 
 ### High-level architecture
 
-A local desktop monolith with three threads and Qt signal boundaries (plus the
-fall-video writer and compressor threads, see *Fall video*):
+A local desktop monolith with Qt signal boundaries (plus the fall-video writer
+and compressor threads, see *Fall video*):
 
 - **Camera thread** (`CameraThread`, a `QThread`): owns the OpenCV camera, the
   YOLO model, inference, posture, annotation, per-person tracking and the whole
   fall analysis.
+- **Camera reader** (`LatestFrameGrabber`, a daemon owned by the camera thread):
+  reads into a single slot and replaces any unread frame with the newest one.
 - **GUI thread**: owns `MainWindow` and every widget, the fall log, the alarm,
   the location feed and the first-alert timing.
 - **Discord sender thread** (`DiscordNotifier`, a daemon thread with a queue):
@@ -162,10 +165,11 @@ There is no database, authentication, microservice or cloud tier.
 | Caregiver alerts | `caregivers.py`: `DiscordNotifier`, `CaregiverDialog` | Queue, settings |
 | Desktop UI | `mainwindow.py`: `MainWindow`; `videoview.py`, `urgencymeter.py`, `stattile.py`, `logomark.py` | UI state, timers, worker lifecycle |
 
-The model and camera are constructed in `CameraThread.run()` and the camera is
-released in its `finally` block. Stop uses `requestInterruption()`, observed
-between blocking reads/inference; after five seconds the UI shows a wait
-message and never forcibly terminates the thread.
+The model and camera are constructed in `CameraThread.run()`. Its `finally`
+block stops and joins the reader before releasing the capture. Stop uses
+`requestInterruption()`, observed between frame waits and inference. If the
+driver blocks in a read during shutdown, the UI shows a wait message after
+five seconds and never forcibly terminates the thread.
 
 ### Core technology stack
 
@@ -184,8 +188,9 @@ former full project environment and includes packages no longer required.
 | opencv-python | 4.12.0.88 | Camera, drawing, color conversion |
 | PySide6 / Qt | 6.9.2 | Window, QThread, signals, timers, positioning, serial, multimedia |
 
-Inference explicitly uses the CPU. Install `opencv-python` only, never headless
-or contrib variants alongside it. Measured on a MacBook Air (25 Nov 2026):
+Inference defaults to 416, with PyTorch CPU or OpenVINO Intel GPU/CPU when a local
+IR and runtime are available on Windows x64. Install `opencv-python` only, never
+headless or contrib variants alongside it. Measured on a MacBook Air (25 Nov 2026):
 15 fps median, about 47 ms per frame, 1280×720.
 
 ### Fall analysis
@@ -202,7 +207,7 @@ buffer of the last `HISTORY_SECONDS` = 8 s (capped at 480 samples). A missed
 frame adds nothing; it only trims. `body_scale()` = median torso length,
 preferring standing frames; `scale_source()` says whether it came from
 `standing`, `lying` or a box-height guess. `annotate(..., timestamp)` passes the
-camera thread's `time.monotonic()` frame time. `FrameRateMeter` measures the
+camera reader's `time.monotonic()` frame acquisition time. `FrameRateMeter` measures the
 rate the detector processes (can exceed the displayed rate); each session
 appends a row to `DATA_DIR/logs/performance/<device>.csv`, and the terminal
 prints `[performance] …` every 10 s.
@@ -544,14 +549,15 @@ Qt Multimedia, system beeps are used. Priority does **not** change the siren.
 
 1. The user clicks **Start monitoring**; the GUI creates and starts
    `CameraThread`, the location feed and the alarm timer.
-2. The worker calls `local_weights()` (missing weights → local error before
+2. The worker calls `resolve_model_source()` (missing weights → local error before
    `YOLO` is constructed; never downloaded), sets offline Ultralytics settings,
    builds the pose model and opens camera 0 with `open_camera()`.
-3. Per frame: YOLO on the CPU (`conf=DET_CONF_MIN`) → `annotate()`: `posture_state()` per person →
+3. Per processed frame: YOLO (`imgsz=MODEL_IMGSZ`, `conf=DET_CONF_MIN`) → annotation: `posture_state()` per person →
    `PersonTracker.update()` (IDs, streaks, helper exemption, pose history,
    post-fall watch and bystanders) → labels drawn → `FrameRateMeter.tick()`.
 4. If no display frame is pending, the frame becomes a detached RGB QImage and
-   `frame_ready` is emitted with the confirmed IDs and `tracker.aftermath()`.
+   `frame_ready` is emitted with the confirmed IDs and the reports already
+   computed by annotation via `tracker.aftermath()`.
    Inference continues when display frames are skipped.
 5. `show_frame()` paints the location watermark, updates the view, the fall log,
    the analysis bookkeeping, alerts, the alarm and the state, then clears the
@@ -677,9 +683,11 @@ memory only.
 
 ### Platform support
 
-Windows 10/11 x64 and macOS, Python 3.12, CPU inference. `open_camera()` tries
+Windows 10/11 x64 and macOS, Python 3.12. `open_camera()` tries
 DirectShow then Media Foundation on Windows and AVFoundation on macOS. The UI
-uses the platform system font and scales for high-DPI displays.
+uses the platform system font and scales for high-DPI displays. Capture
+best-effort requests `VERTEBRATE_CAPTURE_SIZE` (default 640×480) and a one-frame
+driver buffer.
 
 ---
 
@@ -787,10 +795,19 @@ Put `yolo11n-pose.pt` at the root or in `models/`; missing weights fail
 locally. The app opens camera index 0; file input and camera selection are not
 implemented. Install only one OpenCV variant.
 
+For optional Intel acceleration with the Windows source app, install
+`packaging/windows/requirements-intel-openvino.txt` during setup and run
+`.\.venv\Scripts\python.exe tools\export_openvino.py` from the repository root.
+The export defaults to 416 FP16. For a custom `--imgsz`, match it with
+`VERTEBRATE_IMGSZ`. OpenVINO tries the Intel GPU first and warms a separate
+CPU predictor if GPU startup fails. `VERTEBRATE_DEVICE=cpu` goes directly
+to OpenVINO CPU, and `VERTEBRATE_BACKEND=pytorch` selects PyTorch CPU.
+
 ### Coding and threading standards
 
 Camera reads, inference, annotation, tracking and analysis stay off the GUI
-thread. Create and release `VideoCapture` in its owner thread. Pass detached
+thread. Create and release `VideoCapture` in `CameraThread` and delegate reads
+exclusively to its reader between those operations. Pass detached
 values across threads: `QImage.copy()`, and a freshly built dict for the
 analysis. Use queued signals. Keep at most one display frame pending.
 
@@ -806,7 +823,7 @@ class CameraThread(QThread):
 
     image = QImage(rgb.data, w, h, rgb.strides[0], QImage.Format.Format_RGB888).copy()
     self.frame_ready.emit(image, is_fallen, evidence, leader_id, people, confirmed,
-                          tracker.aftermath())
+                          fallen_reports)
 
 worker.frame_ready.connect(window.show_frame, Qt.ConnectionType.QueuedConnection)
 ~~~

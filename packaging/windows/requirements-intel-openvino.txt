@@ -1,0 +1,3 @@
+# Optional Windows x64 source runtime and export dependencies.
+-r ../../requirements.txt
+openvino>=2024.0.0

@@ -6,10 +6,10 @@
 ![Python](https://img.shields.io/badge/Python-3.12-3776AB?style=flat-square&logo=python&logoColor=white)
 ![Pose](https://img.shields.io/badge/Pose-YOLO11n-685CFF?style=flat-square)
 ![Qt](https://img.shields.io/badge/Desktop-PySide6-41CD52?style=flat-square&logo=qt&logoColor=white)
-![Runtime](https://img.shields.io/badge/Runtime-Local_CPU-172B4D?style=flat-square)
+![Runtime](https://img.shields.io/badge/Runtime-Local-172B4D?style=flat-square)
 [![License](https://img.shields.io/badge/Original_code-MIT-2EA043?style=flat-square)](LICENSE)
 
-A local webcam fall monitor: it confirms a fall per person, describes how it happened, watches what happens next, and alerts the people around and caregivers — all on the CPU, offline.
+A local webcam fall monitor that confirms a fall per person, describes how it happened, watches what happens next, and alerts the people around and caregivers. Pose inference runs offline.
 
 </div>
 
@@ -28,7 +28,7 @@ events today, location, alarm settings and caregiver alerts. It has a
 live location/time watermark on a dark plate, a reticle that reacts to the
 monitoring state, and a fixed-height banner that shows fall priority and a
 steady **Local alarm** while the siren rings. It looks the same on Windows and
-macOS. Inference runs locally on the CPU. Optional Discord alerts can
+macOS. Inference runs locally on the CPU or through optional OpenVINO on Windows x64. Optional Discord alerts can
 include a clip when fall video is enabled.
 
 ### Code map
@@ -153,6 +153,26 @@ close other camera applications and allow camera access (Windows: *Settings >
 Privacy & security > Camera*; macOS: *System Settings > Privacy & Security >
 Camera* for your terminal or editor), then click **Retry** in the banner. A
 stalled driver is reported while the window remains responsive.
+
+### Optional OpenVINO on Intel Windows x64
+
+During setup, install the optional dependencies and export the local weights.
+Then launch from the repository root in PowerShell.
+
+~~~powershell
+.\.venv\Scripts\python.exe -m pip install -r packaging\windows\requirements-intel-openvino.txt
+.\.venv\Scripts\python.exe tools\export_openvino.py
+.\.venv\Scripts\python.exe app.py
+~~~
+
+The app prefers the local FP16 export in `models/yolo11n-pose_openvino_model/`.
+It tries the Intel GPU first and falls back to OpenVINO CPU if GPU warmup fails.
+`VERTEBRATE_DEVICE=cpu` selects OpenVINO CPU directly.
+`VERTEBRATE_BACKEND=pytorch` selects PyTorch CPU, which defaults to at most four
+threads and accepts `VERTEBRATE_TORCH_THREADS`. Capture requests 640×480 by
+default and accepts `VERTEBRATE_CAPTURE_SIZE` such as `1280x720`.
+Inference defaults to 416. If exporting at another size with `--imgsz`,
+set `VERTEBRATE_IMGSZ` to match the export. Use `--fp32` to export FP32.
 
 ### App data folder
 

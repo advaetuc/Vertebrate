@@ -18,6 +18,8 @@ data/videos/
 *.pt
 *.onnx
 *.engine
+/yolo11n-pose_openvino_model/
+/models/yolo11n-pose_openvino_model/
 runtime/
 runs/
 reports/

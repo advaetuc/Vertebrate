@@ -2,6 +2,12 @@
 
 **As of:** 3 Dec 2026 · **Branch:** `build`
 
+**9 Dec 2026 update.** The Windows x64 source app can use a local OpenVINO
+export. Prepare `packaging/windows/requirements-intel-openvino.txt`, then
+run `.\.venv\Scripts\python.exe tools\export_openvino.py`. The Intel GPU is
+tried first with CPU fallback. Sustained FPS and pose quality at 416 still
+need a live run on the i7-1255U / Iris Xe.
+
 All six Case Desk phases are implemented. The completed UI passed the
 offscreen Qt regression suite on macOS. Live-camera verification of that UI
 is pending. The fall analysis has been checked on synthetic stick-figure

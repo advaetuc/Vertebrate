@@ -97,6 +97,10 @@ CONSECUTIVE_FRAMES = 5
 
 DET_CONF_MIN = 0.45  # person boxes below this model confidence are ignored (Fall Engine v2 Phase 1)
 
+MODEL_IMGSZ = int(os.environ.get("VERTEBRATE_IMGSZ", "416"))
+CAPTURE_WIDTH, CAPTURE_HEIGHT = map(int, os.environ.get("VERTEBRATE_CAPTURE_SIZE", "640x480").lower().split("x"))
+OPENVINO_DIR_NAME = "yolo11n-pose_openvino_model"
+
 GREEN, RED = (80, 220, 100), (60, 60, 255)  # OpenCV BGR
 
 SKELETON = (
@@ -226,6 +230,11 @@ def annotate(frame, result, tracker, timestamp=None):
     Returns (confirmed person IDs, leading person's streak, leading person's ID
     or 0, number of people detected). Two boxes of one person (whole body and
     visible joints only) count, and are drawn, once."""
+    return _annotate_with_aftermath(frame, result, tracker, timestamp)[:4]
+
+
+def _annotate_with_aftermath(frame, result, tracker, timestamp):
+    """Annotate and return the same per-frame reports used for the labels."""
     boxes = result.boxes.xyxy.cpu().numpy() if result.boxes is not None else np.empty((0, 4))
     points = result.keypoints.xy.cpu().numpy() if result.keypoints is not None else None
     kp_confs = (result.keypoints.conf.cpu().numpy()
@@ -249,7 +258,9 @@ def annotate(frame, result, tracker, timestamp=None):
         thickness = 4 if track.confirmed else 2
         x1, y1, x2, y2 = map(int, box)
         cv2.rectangle(frame, (x1, y1), (x2, y2), color, thickness)
-        watch = track.watch.report(track.watch.last_t) if getattr(track, "watch", None) else None
+        watch = fallen_reports.get(track.id)
+        if watch is None and getattr(track, "watch", None):
+            watch = track.watch.report(track.watch.last_t)
         if track.confirmed:
             text = f"#{track.id} FALL CONFIRMED" + watch_label(watch)
         elif watch and watch["status"] == "recovered":
@@ -275,7 +286,8 @@ def annotate(frame, result, tracker, timestamp=None):
             cv2.circle(frame, tuple(map(int, point)), 3, color, -1, cv2.LINE_AA)
     leader = tracker.leader()
     people = len({id(track) for track in tracks})
-    return tracker.confirmed_ids(), (leader.streak if leader else 0), (leader.id if leader else 0), people
+    return (tracker.confirmed_ids(), (leader.streak if leader else 0),
+            (leader.id if leader else 0), people, fallen_reports)
 
 def local_weights():
     root = APP_DIR
@@ -284,12 +296,38 @@ def local_weights():
             return path
     raise FileNotFoundError("Place yolo11n-pose.pt beside app.py or in models/. No automatic download is attempted.")
 
+
+def resolve_model_source() -> Path:
+    """Prefer a local OpenVINO export on Windows x64 when its runtime is available."""
+    if (IS_WINDOWS and platform.machine().lower() in {"amd64", "x86_64"}
+            and os.environ.get("VERTEBRATE_BACKEND", "").strip().lower() != "pytorch"):
+        for root in (APP_DIR, APP_DIR / "models"):
+            path = root / OPENVINO_DIR_NAME
+            # Ultralytics 8.3.203 opens the first XML and its matching BIN.
+            xml = next(path.glob("*.xml"), None)
+            if xml is None or not xml.is_file() or not xml.with_suffix(".bin").is_file():
+                continue
+            try:
+                import openvino
+            except (ImportError, OSError):
+                break
+            return path
+    return local_weights()
+
+
 def open_camera(index: int = 0):
     """Open the webcam with this platform's preferred capture backend(s).
-    Called only from the worker thread, which also releases the capture."""
+    Called from the camera worker, which releases it after the reader stops."""
     for backend in CAMERA_BACKENDS:
         capture = cv2.VideoCapture(index, backend)
         if capture.isOpened():
+            for prop, value in ((cv2.CAP_PROP_FRAME_WIDTH, CAPTURE_WIDTH),
+                                (cv2.CAP_PROP_FRAME_HEIGHT, CAPTURE_HEIGHT),
+                                (cv2.CAP_PROP_BUFFERSIZE, 1)):
+                try:
+                    capture.set(prop, value)
+                except cv2.error:
+                    pass  # Some drivers reject unsupported capture properties.
             return capture
         capture.release()
     raise RuntimeError(CAMERA_HELP)
