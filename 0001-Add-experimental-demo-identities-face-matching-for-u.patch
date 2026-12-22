@@ -1,0 +1,2192 @@
+From 4e3c346d316a64d21772ffeee72304366692a7e3 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Mon, 21 Dec 2026 22:22:15 +0530
+Subject: [PATCH] Add experimental demo identities (face matching for up to 3
+ consenting participants)
+
+Local OpenCV YuNet + SFace face matching, an annotation on temporary track IDs
+that never feeds fall confirmation, triage, alarm, notifications, fall log or
+fall video. Profiles hold face descriptors only (no photos) under runtime/identity/.
+Cautious voting: Unknown unless strong, repeated and unambiguous.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01UEdgmWBd46TK9pDUuymoHG
+---
+ CONTEXT.md                    |  71 ++++-
+ HANDOFF.md                    |  20 +-
+ README.md                     |  33 +++
+ THIRD_PARTY_NOTICES.md        |   7 +
+ app_modules/camerathread.py   |  28 +-
+ app_modules/casepanel.py      |  15 +-
+ app_modules/diagnostics.py    |  25 ++
+ app_modules/identity.py       | 531 ++++++++++++++++++++++++++++++++++
+ app_modules/identitydialog.py | 259 +++++++++++++++++
+ app_modules/mainwindow.py     | 104 ++++++-
+ docs/PERSON_IDENTITY_DEMO.md  | 152 ++++++++++
+ models/manifest.json          |  20 ++
+ tests/test_identity.py        | 402 +++++++++++++++++++++++++
+ tests/test_identity_ui.py     | 162 +++++++++++
+ 14 files changed, 1822 insertions(+), 7 deletions(-)
+ create mode 100644 app_modules/identity.py
+ create mode 100644 app_modules/identitydialog.py
+ create mode 100644 docs/PERSON_IDENTITY_DEMO.md
+ create mode 100644 tests/test_identity.py
+ create mode 100644 tests/test_identity_ui.py
+
+diff --git a/CONTEXT.md b/CONTEXT.md
+index d4659d2..5dab07d 100644
+--- a/CONTEXT.md
++++ b/CONTEXT.md
+@@ -2,7 +2,7 @@
+ 
+ **Role:** Repository-specific source of truth for engineers and coding agents.  
+ **Active application:** `app.py` (launcher) + the `app_modules/` package.  
+-**Reconciled:** 2026-11-29 through Case Desk Phase 6 and Fall Engine v2 Phases 0-3.\
++**Reconciled:** 2026-11-29 through Case Desk Phase 6 and Fall Engine v2 Phases 0-3; demo identities added 2026-12-21.\
+ **Handoff state:** see `HANDOFF.md` (status, open items, next steps).
+ 
+ This document describes the inspected workspace. It distinguishes active code
+@@ -413,6 +413,8 @@ video (see *Fall video*).
+ |---|---|---|
+ | Webcam frame | Worker memory | BGR NumPy array, annotated in place |
+ | Recording segments | `runtime/cache/recordings/segments/` | MJPEG, 640 px, 10 fps; deleted unless a fall happened; Git-ignored |
++| Demo identity profiles | `runtime/identity/profiles.json` | Aliases and face descriptors only (no photos); Git-ignored; deleted from the profile manager |
++| Identity switch | `QSettings` `identity/enabled` | Default off |
+ | Fall clips | `runtime/cache/recordings/clips/` | Compressed MP4 ≤ 8 MB, kept after sending until **Clear video cache**; Git-ignored |
+ | Model result | One inference iteration | Boxes (conf ≥ 0.45), `keypoints.xy` and `keypoints.conf` |
+ | Person tracks | Worker session | ID, box, streak (cap 5), misses, helping flag; dropped after 15 misses |
+@@ -605,6 +607,54 @@ writes MJPEG segments to `runtime/cache/recordings/segments/`.
+   and clips being compressed or sent (`clear_cache()`). OS Wi-Fi positioning may contact the OS
+ vendor's location service.
+ 
++### Demo identities (experimental)
++
++`identity.py` (no widgets) and `identitydialog.py`; design, data lifecycle,
++consent text and validation plan in `docs/PERSON_IDENTITY_DEMO.md`. Off by
++default (`QSettings` `identity/enabled`). Up to `MAX_PROFILES` = 3 consenting
++participants are enrolled from photos; a live person is named only on strong,
++repeated, unambiguous face evidence, otherwise `Unknown`.
++
++- **Models:** OpenCV `FaceDetectorYN` (YuNet `face_detection_yunet_2023mar.onnx`,
++  MIT) and `FaceRecognizerSF` (SFace `face_recognition_sface_2021dec.onnx`,
++  Apache-2.0; 128-d descriptors, cosine similarity), both inside the pinned
++  `opencv-python`. Files placed by hand in `models/` (`*.onnx` is Git-ignored);
++  never downloaded. Missing files: the card and Diagnostics say so, nothing else
++  changes. `FaceModels` is created once per thread (GUI for enrolment, camera
++  thread for matching).
++- **Storage:** `ProfileStore` (GUI thread) keeps `runtime/identity/profiles.json`
++  (atomic write): random `profile_id`, `display_label` (printable ASCII ≤ 24,
++  because the video font is Hershey), `created_at`, `consent_at`, `model_id`,
++  `enabled`, ≤ 5 unit descriptors. No photos are copied or kept. Deleting the
++  last profile or **Delete all identity data…** removes the folder. Descriptors
++  with another `model_id` are not used.
++- **Hand-off:** `IdentityControl` (lock) carries the switch and an immutable
++  profile snapshot from the GUI to the camera thread. `CameraThread(identity=)`
++  creates an `IdentityEngine` per session.
++- **Camera thread, per frame, after `annotate()`, the tracker and
++  `recorder.feed(frame)`:** `IdentityEngine.process(frame, tracker.tracks, t)`
++  runs at most every `IDENTITY_INTERVAL_S` = 0.5 s: YuNet on a ≤ 960 px copy;
++  faces with score ≥ 0.85 and width ≥ 40 px; `assign_faces()` links a face to a
++  track only if its centre is in the box and the track's nose or eye (from
++  `Track.joints`) is inside it; SFace descriptors feed `IdentityMatcher`. A vote
++  needs similarity ≥ `MATCH_MIN` = 0.45 and a `MATCH_MARGIN` = 0.08 lead; a name
++  needs `VOTES_NEEDED` = 3 of the last 6 votes (≤ 6 s) with no other profile;
++  4 non-supporting sightings drop it; one profile per person at a time. Names are
++  drawn by `draw_identity_labels()` on a **copy** used only for the display
++  QImage, so the fall video never contains them. It never writes tracker state.
++  Any exception sets state `error` (or `missing`) and identity stops for the
++  session; the fall pipeline goes on.
++- **Signal:** `identity_ready = Signal(object)` with a fresh `IdentityResult`
++  (`labels` {track ID: name or "Unknown"}, `status` {enabled, state, backend,
++  ms, profiles, detail, conflicts}) when something changed or every 1 s.
++  `frame_ready` is unchanged.
++- **GUI:** `MainWindow.show_identity()` stores the labels for
++  `CasePanel.update_cases(names=)` (a `· name` beside the person number; never
++  "Unknown"), updates the **Demo identities** card and
++  `DiagnosticsPopover.record_identity()`. The header **ID on** chip shows while
++  the switch is on. Names never reach `FallLog`, `NotifyPlanner`, caregiver
++  embeds, the recorder or the performance log.
++
+ ### Caregiver alerts (Discord)
+ 
+ `caregivers.py`. `DiscordNotifier` (a `QObject` owning one daemon thread and a
+@@ -692,6 +742,8 @@ Vertebrate/
+ │   ├── caregivers.py              # Discord notifier, one-message embed and setup dialog
+ │   ├── recorder.py                # Fall video: rolling segments, compression, cache
+ │   ├── notifypolicy.py            # NotifyPlanner: one caregiver message per person-fall (no Qt)
++│   ├── identity.py                # Experimental demo identities: profiles, face matching (no widgets)
++│   ├── identitydialog.py          # Demo identity profile manager and enrolment dialog
+ │   ├── diagnostics.py             # Worker timing sparkline and motion toggle
+ │   ├── focusrail.py               # Compact camera, case, alarm and log controls
+ │   ├── locationfeed.py            # GPS receiver / OS location
+@@ -716,6 +768,7 @@ Vertebrate/
+ ├── docs/
+ │   ├── PROJECT_GUIDE.md           # Project walkthrough
+ │   ├── FALL_ENGINE_BLUEPRINT_FINAL_V2.md  # Fall Engine v2 plan (Phases 0-5); only Phase 0 is built
++│   ├── PERSON_IDENTITY_DEMO.md    # Demo identities: design as built, consent, validation plan
+ │   └── acknowledgements/          # Clinic acknowledgement letter (PDF)
+ ├── output/
+ │   └── pdf/
+@@ -882,7 +935,9 @@ Automated tests use `unittest` and need no camera:
+ | `tests/test_notify_policy.py` | 19 | Phase 5 planner (pure, injected clock): one send per person-fall in every scenario; end outcomes (standing Recovered, sitting / lying / unknown Check, stored posture after the watch expires); Urgent at the siren and at the 30 s cap; Urgent ending early; kinetic Critical after 10 s with cancel, restart and `critical_basis` None during the dwell; stillness Critical at once; Check promoted at the siren; camera stop; two people; never Recovered on unknown |
+ | `tests/test_notify_window.py` | 1 | Offscreen `MainWindow` with a stub notifier: fall confirmation sends nothing; stopping the camera sends one Urgent "outcome unknown" |
+ | `tests/test_triage_v2.py` | 19 | Phase 4 priority rules and constants; purity (deterministic, input unchanged); `critical_basis`; exhaustive monotonic safety property (over 50 000 field replacements); unknown flags never open Check; downgrade dwell (immediate upgrades and recovered, 1.5 s hold, reset on re-escalation, held in the live report); `posture_now` lying / sitting / unknown / standing; a 0.4 s stir after critical is not `moved_after_critical` |
+-| **Total** | **162** | |
++| `tests/test_identity.py` | 30 | Demo identities with fake face models: one sighting never names; agreement names; below threshold and ambiguous stay Unknown; conflicting votes block; one profile per person; no rename on one sighting; drop after mismatches; deleted profile cleared; face-to-person linking; store lifecycle, limits, ASCII labels, file contents (no photos), other-model descriptors, damaged file; enrolment guidance; engine interval, off, missing models, errors, switch-off; labels on a copy; fall tracker identical with identity on/off; camera-thread ordering; no identity in log/alerts/video modules; `identity_ready` keeps int keys |
++| `tests/test_identity_ui.py` | 5 | Offscreen: card, chip and saved switch; enrol with consent then delete all (folder removed, snapshot pushed); a photo too like another profile refused; labels reach the window only while on; Cases rows show a name but never Unknown |
++| **Total** | **197** | |
+ 
+ The original 48 tests passed on macOS on 29 Nov 2026 using real PySide6. The 97
+ Fall Engine v2 and partial-view tests (`test_replay_harness.py`,
+@@ -938,6 +993,13 @@ or the fall log.
+ 9. Video labels stay ASCII. Discord and window text may use symbols.
+ 10. Update README, this file and `HANDOFF.md` in the same change when behavior,
+     files or setup change.
++11. Demo identities stay an annotation: never let a name, profile or match
++    feed fall confirmation, analysis, priority, the alarm, notification policy,
++    caregiver messages, the fall log or the fall video, and never draw names on
++    a frame the recorder receives. Keep it off by default, local, consent-gated,
++    ≤ 3 profiles, descriptors only (no photos), deletable, and Unknown when
++    unsure. Change matching thresholds only with validation evidence recorded in
++    `docs/PERSON_IDENTITY_DEMO.md`.
+ 
+ ### Definition of Done
+ 
+@@ -960,6 +1022,11 @@ or the fall log.
+ 
+ ## Current known limitations
+ 
++- **Demo identities untested with real models, a camera or participants**
++  (21 Dec 2026): thresholds are provisional; faces turned away, small, hidden or
++  in poor light (often a person lying after a fall) stay Unknown; no liveness
++  check; accuracy may vary across people and is unmeasured.
++
+ - **Analysis validated on synthetic falls only.** No real-footage evaluation
+   yet; expect wrong or unclear labels until a replay of the URFD clips and
+   staged falls has been checked (`tools/replay.py`; the clips are not in this
+diff --git a/HANDOFF.md b/HANDOFF.md
+index c3dbd51..f59660c 100644
+--- a/HANDOFF.md
++++ b/HANDOFF.md
+@@ -1,6 +1,6 @@
+ # VERTEBRATE — Handoff State
+ 
+-**As of:** 29 Nov 2026 · **Branch:** `main`
++**As of:** 21 Dec 2026 (demo identities added; earlier rows as of 29 Nov–1 Dec) · **Branch:** `main`
+ 
+ All six Case Desk phases are implemented. The completed UI passed the
+ offscreen Qt regression suite on macOS. Live-camera verification of that UI
+@@ -29,10 +29,19 @@ falls. See [`CONTEXT.md`](CONTEXT.md) for architecture and agent rules and
+ | Fall Engine v2 Phase 5 | One caregiver message per person-fall: pure `notifypolicy.NotifyPlanner` (Critical at once or after 10 s for kinetics, Urgent at the siren or 30 s cap, Check / Recovered at the end, unknown on camera stop), `notification_embed()`, `MainWindow` wiring; old message kinds and `_start_pending` removed. Not committed; not yet run on macOS, a camera or Discord |
+ | Partly visible after a fall | Same-person duplicate boxes merged, joint-based matching, unjudged posture keeps the streak (one fall stays one person and one fall). Not committed; not yet run on macOS or a camera |
+ | Fall video | Rolling segments (deleted without a fall), recording extended until the fall ends, local H.264 compression under 8 MB, sent with the end-of-fall message or as a follow-up after urgent alerts, Fall video card with Clear video cache. Not committed; not yet run on macOS, a camera or Discord |
++| Demo identities (experimental) | `identity.py`, `identitydialog.py`: up to 3 consenting participants enrolled from photos (face descriptors only, `runtime/identity/`), OpenCV YuNet + SFace, cautious voting (Unknown when unsure), names only in the live view and Cases list, switch off by default, header **ID on** chip, Diagnostics line. 35 new tests pass in a Linux sandbox with real PySide6 6.9.2 and fake face models. Not yet run with the real ONNX files, on macOS, a camera or participants |
+ | Automated checks | The original 48 tests and bytecode compilation passed on macOS. The new Fall Engine v2 tests passed only in a Linux sandbox with a stand-in for PySide6; after Phase 5 no Qt test module (`test_ui_*`, `test_frame_signal.py`, `test_notify_window.py`) has been run |
+ 
+ ## Do these first
+ 
++0. **Demo identities** (only if the demo needs them): download the two OpenCV
++   Zoo face models into `models/` (README, *Demo identities*), record their
++   SHA-256 in `models/manifest.json`, run the suite, then follow the
++   validation plan in `docs/PERSON_IDENTITY_DEMO.md` with the three consenting
++   participants and 2-3 non-enrolled people. Any wrong-person name means
++   tightening `MATCH_MIN` / `MATCH_MARGIN` or falling back to manual
++   association. Compare detector fps with identity on and off.
++
+ 1. Run `.venv/bin/python -m unittest discover -s tests -v` (162 tests; the synthetic matrix takes 1-2 minutes),
+    `.venv/bin/python -m compileall -q app.py app_modules tests tools` and
+    `git diff --check` on macOS, then commit Phases 0-5.
+@@ -52,6 +61,7 @@ falls. See [`CONTEXT.md`](CONTEXT.md) for architecture and agent rules and
+ 
+ | When | Change |
+ |---|---|
++| 21 Dec | Demo identities (experimental): new `app_modules/identity.py` (`ProfileStore`, `IdentityControl`, `FaceModels`, `IdentityMatcher`, `assign_faces()`, `IdentityEngine`, `draw_identity_labels()`) and `identitydialog.py`; `CameraThread(identity=)` + `identity_ready = Signal(object)` after the fall pipeline and the recorder, names drawn on a display copy only; Demo identities card, **ID on** chip, Cases names, Diagnostics line; `tests/test_identity.py` (30), `tests/test_identity_ui.py` (5); `docs/PERSON_IDENTITY_DEMO.md` replaces the identity blueprint. Suite: 197 tests, 1 failure that predates this change (`test_ui_phase5` live-duration label). |
+ | 30 Nov | Fall video clip trimmed to 5 s before to 10 s after the fall (`CLIP_BEFORE_S`, `CLIP_AFTER_S`); only that window is compressed and sent, the rest of the recording is deleted; `tests/test_fall_video.py` now 17. |
+ | 30 Nov | Fall video: new `app_modules/recorder.py` (`FallRecorder`, `compress_clip()`, `ClipMatcher`, `cache_size()`, `clear_cache()`); `CameraThread(recorder=)` feeds annotated frames; `DiscordNotifier.send(file_path=)` with `multipart_body()`, 413 fallback, `idle`; `video_embed()`; `MainWindow` Fall video card (toggle, interval, cache size, Clear video cache), `clip_ready` signal, end-of-fall messages wait for the video; `tests/test_fall_video.py` (15). |
+ | 29 Nov | Partly visible fall fix (`tracking.py`): when the legs or head are hidden after a fall, a whole-body box and a visible-joints box of the same person no longer become two IDs (`same_person_duplicates()`), tracks also match on remembered joint positions, and a lying frame with hidden legs no longer resets the streak (`posture_unjudged()`, history state `partial`); `annotate()` counts a person once; replay counts hits once per frame; `tests/test_partial_view.py` (9). Synthetic repro: 14 of 16 runs gave 2-4 IDs / falls before, 0 after. |
+@@ -83,6 +93,14 @@ falls. See [`CONTEXT.md`](CONTEXT.md) for architecture and agent rules and
+ 
+ ## Open issues
+ 
++- **Pre-existing test failure** (seen before and after the identity work, Linux,
++  PySide6 6.9.2): `test_ui_phase5.FallLogDeskTest.test_details_and_selection_survive_live_ticks_and_insertions`
++  expects the live row's duration label to read `8 s` but finds `Nobody nearby`
++  — the Fall log detail layout changed after Phase 5 and the test (or dialog)
++  was not updated.
++- **Demo identities unvalidated**: thresholds provisional; turned-away or
++  face-down people stay Unknown; see `docs/PERSON_IDENTITY_DEMO.md`.
++
+ Full list with evidence: *Current known limitations* in `CONTEXT.md`.
+ 
+ - **Analysis untested on real footage.** Expect wrong or "unclear" labels.
+diff --git a/README.md b/README.md
+index c1fecc6..d2d8ff1 100644
+--- a/README.md
++++ b/README.md
+@@ -46,6 +46,7 @@ the only optional network use is a text alert to caregivers on Discord.
+ - `app_modules/falllogdialog.py`, `videoview.py`, `stattile.py`, and `logomark.py` — other UI widgets.
+ - `app_modules/common.py` — shared Qt imports, posture rules, video labels, and the Case Desk palette, focus styles, priority glyphs, and estimate labels.
+ - `app_modules/motion.py` — banner and reticle transition durations and the saved reduced-motion preference.
++- `app_modules/identity.py` and `identitydialog.py` — experimental demo identities: local face profiles, cautious matching and the profile manager (see *Demo identities*).
+ - `tests/` — automated tests (no camera needed); see *Testing the fall analysis*.
+ 
+ ```mermaid
+@@ -221,6 +222,38 @@ recording in progress and a video still being sent are kept). Untick **Record
+ and send fall video** to record nothing. This sends video of the person who fell
+ to Discord: make sure everyone being monitored agrees.
+ 
++### Demo identities (experimental)
++
++For a supervised demo, Vertebrate can show the chosen name of up to **three
++enrolled, consenting participants** next to them in the live view (`ID: Alex`)
++and in the Cases list. Everyone else — and anyone it is unsure about — is
++`ID: Unknown`. It is off by default and never changes fall detection, priority,
++the alarm, the fall log, caregiver messages or the fall video (names are drawn
++only on the on-screen copy of the frame).
++
++1. **One-time setup:** download `face_detection_yunet_2023mar.onnx` (MIT) and
++   `face_recognition_sface_2021dec.onnx` (Apache-2.0) from the OpenCV Zoo
++   (`models/face_detection_yunet` and `models/face_recognition_sface`) and put
++   them in `models/`. Nothing is downloaded automatically; without them the
++   feature simply stays unavailable. No extra Python packages are needed (they
++   run in the pinned OpenCV).
++2. Brief each participant and get their permission (wording in
++   [`docs/PERSON_IDENTITY_DEMO.md`](docs/PERSON_IDENTITY_DEMO.md)).
++3. Sidebar **Demo identities › Manage profiles… › Add person…**: an alias, 3–5
++   clear photos of that person alone (each is checked: one face, large, sharp,
++   and not too similar to another profile), and the consent box.
++4. Tick **Name enrolled people (experimental)**. The header shows **ID on**;
++   **Diagnostics** shows the backend, time per identity pass and any error.
++
++Only face descriptors (128 numbers per photo) are kept, in
++`runtime/identity/profiles.json`; the photos are not copied. **Delete** removes
++one person, **Delete all identity data…** removes the folder. Untick a
++profile to stop naming that person without deleting it. Faces turned away,
++far away, hidden or in poor light stay Unknown, and a name needs several
++agreeing sightings before it appears. Matching thresholds are provisional and
++have not been validated on real participants yet; see the validation plan in
++the design document. This is not proof of identity.
++
+ ### Caregiver alerts (Discord)
+ 
+ The app posts **one** Discord message per person per fall, at the moment it is
+diff --git a/THIRD_PARTY_NOTICES.md b/THIRD_PARTY_NOTICES.md
+index 0fc52a2..515bafd 100644
+--- a/THIRD_PARTY_NOTICES.md
++++ b/THIRD_PARTY_NOTICES.md
+@@ -10,6 +10,8 @@ weights, and does not override obligations for a combined distribution.
+ | NumPy | 2.2.6 | BSD-3-Clause and bundled notices |
+ | opencv-python | 4.12.0.88 | Apache-2.0 and bundled notices |
+ | PySide6 / Qt | 6.9.2 | LGPL/GPL or commercial terms, depending on modules |
++| YuNet face detector (`face_detection_yunet_2023mar.onnx`, optional, OpenCV Zoo) | 2023mar | MIT |
++| SFace face recogniser (`face_recognition_sface_2021dec.onnx`, optional, OpenCV Zoo) | 2021dec | Apache-2.0 |
+ 
+ The transitive ultralytics-thop dependency also declares AGPL-3.0.
+ Consult full license texts shipped with all installed distributions.
+@@ -19,3 +21,8 @@ This inventory does not replace those notices.
+ - [Ultralytics software/model licensing](https://www.ultralytics.com/license)
+ - [Official weight release](https://github.com/ultralytics/assets/releases/tag/v8.3.0)
+ - [Qt for Python licensing](https://doc.qt.io/qtforpython-6/licenses.html)
++- [OpenCV Zoo YuNet (MIT)](https://github.com/opencv/opencv_zoo/tree/main/models/face_detection_yunet)
++- [OpenCV Zoo SFace (Apache-2.0)](https://github.com/opencv/opencv_zoo/tree/main/models/face_recognition_sface)
++
++The two face models are used only by the optional demo identities feature;
++they are placed by hand in `models/` and are not part of the repository.
+diff --git a/app_modules/camerathread.py b/app_modules/camerathread.py
+index 1a85512..20923ac 100644
+--- a/app_modules/camerathread.py
++++ b/app_modules/camerathread.py
+@@ -1,6 +1,7 @@
+ """CameraThread class."""
+ from .common import *  # shared Qt imports, constants, and helpers
+ from .fallanalysis import FPS_LOG_EVERY_SECONDS, HISTORY_SECONDS, FrameRateMeter, write_performance_log
++from .identity import IdentityEngine, draw_identity_labels
+ from .tracking import PersonTracker
+ 
+ class CameraThread(QThread):
+@@ -16,13 +17,21 @@ class CameraThread(QThread):
+     # in ms, and how many frames a person's pose history holds at that rate.
+     stats_ready = Signal(float, float, int)
+     error = Signal(str)
++    # Experimental demo identities (identity.py): a fresh identity.IdentityResult
++    # with {person ID: label} and a status dict. `object` for the same reason as
++    # frame_ready's analysis (int keys). Never part of the fall pipeline.
++    identity_ready = Signal(object)
+ 
+-    def __init__(self, parent=None, recorder=None):
++    def __init__(self, parent=None, recorder=None, identity=None):
+         super().__init__(parent)
+         self._frame_pending = threading.Event()
+         # Optional recorder.FallRecorder: gets every annotated frame (worker thread);
+         # it writes on its own thread and never makes detection wait.
+         self.recorder = recorder
++        # Optional identity.IdentityControl (set by the window). Identity runs after
++        # the fall pipeline, labels only a display copy of the frame, and any failure
++        # turns it off for the session without stopping detection.
++        self.identity = identity
+ 
+     def frame_consumed(self):
+         self._frame_pending.clear()
+@@ -45,6 +54,7 @@ class CameraThread(QThread):
+                 return
+             capture = open_camera(0)
+             tracker = PersonTracker()  # fresh IDs and streaks for each camera session
++            engine = IdentityEngine(self.identity) if self.identity is not None else None
+             last_stats = last_log = time.monotonic()
+             while not self.isInterruptionRequested():
+                 ok, frame = capture.read()
+@@ -73,11 +83,25 @@ class CameraThread(QThread):
+                     except Exception as exc:  # a recording problem must never stop detection
+                         print(f"[video] recording stopped: {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
+                         self.recorder = None
++                # Identity names go on a DISPLAY copy only, after the recorder has the
++                # frame: they never reach the fall video, the fall log or Discord.
++                display = frame
++                if engine is not None:
++                    try:
++                        result = engine.process(frame, tracker.tracks, frame_time)
++                        if result is not None:
++                            self.identity_ready.emit(result)
++                        if engine.labels:
++                            display = frame.copy()
++                            draw_identity_labels(display, tracker.tracks, engine.labels)
++                    except Exception as exc:  # identity must never stop fall monitoring
++                        print(f"[identity] turned off: {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
++                        engine = None
+                 # The evidence count is shown by the sidebar meter, not drawn on the frame.
+                 # At most ONE queued frame signal: a slow GUI cannot accumulate
+                 # large image buffers. Inference/tracking still see every frame.
+                 if not self._frame_pending.is_set() and not self.isInterruptionRequested():
+-                    rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
++                    rgb = cv2.cvtColor(display, cv2.COLOR_BGR2RGB)
+                     h, w = rgb.shape[:2]
+                     image = QImage(rgb.data, w, h, rgb.strides[0], QImage.Format.Format_RGB888).copy()
+                     self._frame_pending.set()
+diff --git a/app_modules/casepanel.py b/app_modules/casepanel.py
+index b997fd5..9f35405 100644
+--- a/app_modules/casepanel.py
++++ b/app_modules/casepanel.py
+@@ -92,6 +92,11 @@ class CaseRowWidget(QFrame):
+         self.badge = make_label("", 12, QFont.Weight.Bold, obj="caseBadge")
+         header.addWidget(self.badge)
+         header.addWidget(make_label(f"#{person_id}", 13, QFont.Weight.DemiBold, mono=True))
++        # Experimental demo identity (identity.py): shown only when enrolled and matched.
++        self.name = make_label("", 12, QFont.Weight.DemiBold, obj="muted")
++        self.name.setToolTip("Demo identity (experimental): a camera match, not proof of who this is.")
++        self.name.hide()
++        header.addWidget(self.name)
+         self.reading = _reading_label()
+         header.addWidget(self.reading, 1)
+         layout.addLayout(header)
+@@ -123,6 +128,12 @@ class CaseRowWidget(QFrame):
+         layout.addWidget(self.details)
+         self.details.hide()
+ 
++    def set_name(self, name: str | None) -> None:
++        text = f"· {name}" if name and name != "Unknown" else ""
++        if text != self.name.text():
++            self.name.setText(text)
++            self.name.setVisible(bool(text))
++
+     def _toggle_details(self, expanded: bool) -> None:
+         self.disclosure.setText("▾ Why this reading?" if expanded else "▸ Why this reading?")
+         self.details.setVisible(expanded)
+@@ -250,7 +261,8 @@ class CasePanel(QFrame):
+         self.last_event.hide()
+ 
+     def update_cases(self, *, state: str, reports: dict[int, dict], current: dict | None,
+-                     priority: str | None, last_finished: dict | None, streak: int, leader_id: int) -> None:
++                     priority: str | None, last_finished: dict | None, streak: int, leader_id: int,
++                     names: dict[int, str] | None = None) -> None:
+         """Display the current event and any recovery reports still sent by the worker."""
+         current_ids = current["people"] if current is not None else ()
+         watching = state in ("monitoring", "fall", "alarm")
+@@ -309,3 +321,4 @@ class CasePanel(QFrame):
+             self._order = order
+         for pid, report in visible:
+             self._rows[pid].update_report(report)
++            self._rows[pid].set_name((names or {}).get(pid))
+diff --git a/app_modules/diagnostics.py b/app_modules/diagnostics.py
+index f2c7a7b..5dccdd2 100644
+--- a/app_modules/diagnostics.py
++++ b/app_modules/diagnostics.py
+@@ -16,6 +16,21 @@ _WINDOW_SECONDS = 30.0
+ _STALE_SECONDS = 3.0
+ 
+ 
++def identity_text(status: dict | None) -> str:
++    if not status or not status.get("enabled"):
++        return "Identity: off"
++    state = status.get("state")
++    if state == "missing":
++        return "Identity: face model files missing (see README)"
++    if state == "error":
++        return f"Identity: stopped after an error · {status.get('detail', '')}"
++    if state == "no_profiles":
++        return "Identity: on · no enrolled profiles"
++    ms = status.get("ms") or 0
++    timing = f" · {ms:.0f} ms per pass" if ms else ""
++    return f"Identity: {status.get('backend', '')}{timing} · {status.get('profiles', 0)} profile(s)"
++
++
+ class FpsSparkline(QWidget):
+     """Paint a time-scaled snapshot of the last thirty seconds of detector FPS."""
+ 
+@@ -104,6 +119,11 @@ class DiagnosticsPopover(QFrame):
+         scale.addWidget(make_label("Now", 11, obj="muted"))
+         layout.addLayout(scale)
+ 
++        # Experimental demo identities (identity.py): backend, timing, profiles, errors.
++        self.identity = make_label("Identity: off", 12, obj="muted", wrap=True)
++        self.identity.setAccessibleName("Identity matching status")
++        layout.addWidget(self.identity)
++
+         self.motion_toggle = QCheckBox()
+         font = QFont(self.motion_toggle.font())
+         font.setWeight(QFont.Weight.DemiBold)
+@@ -113,6 +133,11 @@ class DiagnosticsPopover(QFrame):
+         motion.changed.connect(self._sync_motion)
+         layout.addWidget(self.motion_toggle)
+ 
++    def record_identity(self, status: dict | None) -> None:
++        """One line about demo identity matching: off, model missing, error, or
++        the backend with its smoothed time per identity pass."""
++        self.identity.setText(identity_text(status))
++
+     def _sync_motion(self, reduced: bool) -> None:
+         self.motion_toggle.setChecked(reduced)
+         self.motion_toggle.setText("Motion: Reduced" if reduced else "Motion: Full")
+diff --git a/app_modules/identity.py b/app_modules/identity.py
+new file mode 100644
+index 0000000..4225cb6
+--- /dev/null
++++ b/app_modules/identity.py
+@@ -0,0 +1,531 @@
++"""Experimental demo identities: name up to three consenting, enrolled people in
++the live view from photos they supplied. Face recognition with OpenCV's own
++YuNet face detector and SFace face recogniser (ONNX files placed in models/ by
++hand; never downloaded). Everything runs locally.
++
++Identity is an ANNOTATION on a temporary track: it never changes fall
++confirmation, analysis, priority, the alarm, the fall log, caregiver messages or
++the fall video. When the evidence is weak, ambiguous or missing the person is
++"Unknown". Any failure turns identity off for the session; fall monitoring goes on.
++
++Threading: the GUI thread owns ProfileStore and IdentityControl's setters (and
++its own FaceModels for enrolment); the camera thread owns an IdentityEngine (its
++own FaceModels and IdentityMatcher) and reads IdentityControl snapshots.
++"""
++from __future__ import annotations
++
++import json
++import os
++import secrets
++import shutil
++import threading
++import time
++from collections import Counter, deque
++from dataclasses import dataclass, field
++from datetime import datetime
++from pathlib import Path
++
++import numpy as np
++
++APP_DIR = Path(__file__).resolve().parent.parent
++IDENTITY_DIR = APP_DIR / "runtime" / "identity"   # Git-ignored with runtime/
++PROFILE_FILE_NAME = "profiles.json"
++MODEL_DIR = APP_DIR / "models"
++DETECTOR_FILE = "face_detection_yunet_2023mar.onnx"     # OpenCV Zoo, MIT
++RECOGNIZER_FILE = "face_recognition_sface_2021dec.onnx"  # OpenCV Zoo, Apache-2.0
++MODEL_ID = "opencv-yunet-2023mar+sface-2021dec"          # descriptors are only comparable within one model
++STORE_VERSION = 1
++
++MAX_PROFILES = 3
++MAX_PHOTOS = 5            # descriptors kept per profile
++LABEL_MAX_CHARS = 24      # labels are drawn with OpenCV's ASCII-only font
++
++# Provisional gates. They are NOT validated accuracy figures: tune them with the
++# validation clips described in docs/PERSON_IDENTITY_DEMO.md before a demo.
++ENROLL_SCORE_MIN = 0.90   # face detector confidence for an enrolment photo
++ENROLL_FACE_MIN_PX = 80   # face width in an enrolment photo
++LIVE_SCORE_MIN = 0.85     # face detector confidence for a live face
++LIVE_FACE_MIN_PX = 40     # face width in the live view (smaller faces are not judged)
++MATCH_MIN = 0.45          # cosine similarity of the best profile (OpenCV's own LFW cut-off is 0.363)
++MATCH_MARGIN = 0.08       # ...and at least this much above the next-best profile
++SIMILAR_PROFILE = 0.40    # an enrolment photo this close to ANOTHER profile is refused
++VOTE_WINDOW = 6           # recent face observations kept per track
++VOTES_NEEDED = 3          # agreeing observations before a label is shown (or switched)
++VOTE_MAX_AGE_S = 6.0      # older observations are forgotten
++DROP_AFTER_MISMATCHES = 4 # a shown label goes back to Unknown after this many recent
++                          # observations of the face that do not support it
++IDENTITY_INTERVAL_S = 0.5 # faces are looked for at most this often (camera thread)
++DETECT_MAX_WIDTH = 960    # the frame is shrunk to this width for face detection
++EMIT_EVERY_S = 1.0        # the window gets the labels at least this often when they do not change
++
++NOSE_EYES = (0, 1, 2)     # COCO keypoints used to tie a face to a person
++
++
++# -- storage ------------------------------------------------------------------
++
++def identity_dir() -> Path:
++    return IDENTITY_DIR
++
++
++def normalized(vector) -> np.ndarray:
++    v = np.asarray(vector, dtype=np.float32).reshape(-1)
++    n = float(np.linalg.norm(v))
++    return v / n if n > 0 else v
++
++
++def clean_label(text: str) -> tuple[str | None, str]:
++    """(label, "") or (None, reason). Printable ASCII only: the live view draws
++    labels with OpenCV's Hershey font, which has no other characters."""
++    label = " ".join(str(text).split())
++    if not label:
++        return None, "Enter a display name or alias."
++    if len(label) > LABEL_MAX_CHARS:
++        return None, f"Use at most {LABEL_MAX_CHARS} characters."
++    if any(not (32 <= ord(ch) < 127) for ch in label):
++        return None, "Use plain English letters, digits and punctuation (the video font has no others)."
++    return label, ""
++
++
++@dataclass
++class Profile:
++    profile_id: str
++    display_label: str
++    created_at: str
++    consent_at: str
++    embeddings: np.ndarray           # (n, 128) unit vectors; no photos are kept
++    model_id: str = MODEL_ID
++    enabled: bool = True
++
++    @property
++    def compatible(self) -> bool:
++        return self.model_id == MODEL_ID and len(self.embeddings) > 0
++
++    def to_json(self) -> dict:
++        return {"profile_id": self.profile_id, "display_label": self.display_label,
++                "created_at": self.created_at, "consent_at": self.consent_at,
++                "model_id": self.model_id, "enabled": self.enabled,
++                "embeddings": [[round(float(x), 6) for x in row] for row in self.embeddings]}
++
++    @classmethod
++    def from_json(cls, data: dict) -> "Profile":
++        rows = np.array(data.get("embeddings") or [], dtype=np.float32).reshape(-1, 128)
++        return cls(str(data["profile_id"]), str(data["display_label"]), str(data.get("created_at", "")),
++                   str(data.get("consent_at", "")), np.array([normalized(r) for r in rows], dtype=np.float32)
++                   .reshape(-1, 128), str(data.get("model_id", "")), bool(data.get("enabled", True)))
++
++
++class ProfileStore:
++    """Up to MAX_PROFILES demo profiles in one small JSON file under runtime/.
++    GUI thread only. Saves are atomic (write a temp file, then replace)."""
++
++    def __init__(self, directory: Path | None = None):
++        self.directory = Path(directory) if directory is not None else identity_dir()
++        self.path = self.directory / PROFILE_FILE_NAME
++        self.profiles: list[Profile] = []
++        self.error = ""
++        self.load()
++
++    def load(self) -> None:
++        self.profiles, self.error = [], ""
++        if not self.path.is_file():
++            return
++        try:
++            data = json.loads(self.path.read_text(encoding="utf-8"))
++            self.profiles = [Profile.from_json(p) for p in data.get("profiles", [])][:MAX_PROFILES]
++        except (OSError, ValueError, KeyError, TypeError) as exc:
++            self.error = f"Could not read {self.path.name}: {type(exc).__name__}"
++
++    def save(self) -> None:
++        self.directory.mkdir(parents=True, exist_ok=True)
++        payload = {"version": STORE_VERSION, "model_id": MODEL_ID,
++                   "note": "Demo identity descriptors only (no photos). Delete this file to remove them.",
++                   "profiles": [p.to_json() for p in self.profiles]}
++        tmp = self.path.with_suffix(".tmp")
++        tmp.write_text(json.dumps(payload, indent=1), encoding="utf-8")
++        os.replace(tmp, self.path)
++
++    def get(self, profile_id: str) -> Profile | None:
++        return next((p for p in self.profiles if p.profile_id == profile_id), None)
++
++    def add(self, label: str, embeddings, consent_at: str | None = None) -> Profile:
++        clean, reason = clean_label(label)
++        if clean is None:
++            raise ValueError(reason)
++        if len(self.profiles) >= MAX_PROFILES:
++            raise ValueError(f"The demo holds at most {MAX_PROFILES} profiles. Delete one first.")
++        if any(p.display_label.lower() == clean.lower() for p in self.profiles):
++            raise ValueError("Another profile already uses this name.")
++        rows = [normalized(e) for e in embeddings][:MAX_PHOTOS]
++        if not rows:
++            raise ValueError("Add at least one usable photo.")
++        now = datetime.now().isoformat(timespec="seconds")
++        profile = Profile(secrets.token_hex(8), clean, now, consent_at or now, np.array(rows, dtype=np.float32))
++        self.profiles.append(profile)
++        self.save()
++        return profile
++
++    def rename(self, profile_id: str, label: str) -> None:
++        clean, reason = clean_label(label)
++        if clean is None:
++            raise ValueError(reason)
++        if any(p.display_label.lower() == clean.lower() and p.profile_id != profile_id for p in self.profiles):
++            raise ValueError("Another profile already uses this name.")
++        self._require(profile_id).display_label = clean
++        self.save()
++
++    def set_enabled(self, profile_id: str, enabled: bool) -> None:
++        self._require(profile_id).enabled = bool(enabled)
++        self.save()
++
++    def delete(self, profile_id: str) -> None:
++        self._require(profile_id)
++        self.profiles = [p for p in self.profiles if p.profile_id != profile_id]
++        if self.profiles:
++            self.save()
++        else:
++            self.delete_all()
++
++    def delete_all(self) -> None:
++        """Remove every profile and the identity folder (descriptors and metadata)."""
++        self.profiles = []
++        if self.directory.exists():
++            shutil.rmtree(self.directory)
++
++    def snapshot(self) -> tuple:
++        """Immutable (profile_id, label, embeddings) for enabled, compatible profiles."""
++        return tuple((p.profile_id, p.display_label, p.embeddings.copy())
++                     for p in self.profiles if p.enabled and p.compatible)
++
++    def _require(self, profile_id: str) -> Profile:
++        profile = self.get(profile_id)
++        if profile is None:
++            raise KeyError(profile_id)
++        return profile
++
++
++class IdentityControl:
++    """What the GUI tells the camera thread: on/off and the enrolled profiles.
++    Thread-safe; the camera thread only reads snapshots."""
++
++    def __init__(self, enabled: bool = False, profiles: tuple = ()):
++        self._lock = threading.Lock()
++        self._enabled = bool(enabled)
++        self._profiles = tuple(profiles)
++        self._version = 0
++
++    def set_enabled(self, enabled: bool) -> None:
++        with self._lock:
++            if self._enabled != bool(enabled):
++                self._enabled = bool(enabled)
++                self._version += 1
++
++    def set_profiles(self, profiles: tuple) -> None:
++        with self._lock:
++            self._profiles = tuple(profiles)
++            self._version += 1
++
++    def snapshot(self) -> tuple[bool, tuple, int]:
++        with self._lock:
++            return self._enabled, self._profiles, self._version
++
++
++# -- models -------------------------------------------------------------------
++
++def model_paths(model_dir: Path | None = None) -> tuple[Path, Path]:
++    base = Path(model_dir) if model_dir is not None else MODEL_DIR
++    return base / DETECTOR_FILE, base / RECOGNIZER_FILE
++
++
++def models_missing(model_dir: Path | None = None) -> list[str]:
++    return [p.name for p in model_paths(model_dir) if not (p.is_file() and p.stat().st_size > 0)]
++
++
++class FaceModels:
++    """OpenCV YuNet + SFace. One instance per thread (OpenCV DNN nets are not
++    shared between threads). Raises FileNotFoundError when a file is missing."""
++    backend = "OpenCV YuNet + SFace (CPU)"
++
++    def __init__(self, model_dir: Path | None = None):
++        import cv2
++        missing = models_missing(model_dir)
++        if missing:
++            raise FileNotFoundError("Missing in models/: " + ", ".join(missing))
++        detector, recognizer = model_paths(model_dir)
++        self._cv2 = cv2
++        self._detector = cv2.FaceDetectorYN.create(str(detector), "", (320, 320), 0.6, 0.3, 50)
++        self._recognizer = cv2.FaceRecognizerSF.create(str(recognizer), "")
++
++    def detect(self, image) -> np.ndarray:
++        """Faces as rows [x, y, w, h, 10 landmark coordinates, score] in image pixels."""
++        h, w = image.shape[:2]
++        self._detector.setInputSize((int(w), int(h)))
++        _ok, faces = self._detector.detect(image)
++        return np.empty((0, 15), dtype=np.float32) if faces is None else np.asarray(faces, dtype=np.float32)
++
++    def embed(self, image, face_row) -> np.ndarray:
++        aligned = self._recognizer.alignCrop(image, np.asarray(face_row, dtype=np.float32))
++        return normalized(self._recognizer.feature(aligned))
++
++
++def read_image(path) -> np.ndarray | None:
++    """Read a photo (any path, including non-ASCII names on Windows). Returns BGR or None."""
++    import cv2
++    try:
++        data = np.fromfile(str(path), dtype=np.uint8)
++    except OSError:
++        return None
++    image = cv2.imdecode(data, cv2.IMREAD_COLOR) if data.size else None
++    if image is None:
++        return None
++    longest = max(image.shape[:2])
++    if longest > 1600:  # phone photos: smaller is faster and detects as well
++        scale = 1600 / longest
++        image = cv2.resize(image, (int(image.shape[1] * scale), int(image.shape[0] * scale)),
++                           interpolation=cv2.INTER_AREA)
++    return image
++
++
++def enrolment_descriptor(models, image) -> tuple[np.ndarray | None, str]:
++    """(descriptor, "") for a usable enrolment photo, else (None, guidance)."""
++    if image is None:
++        return None, "Could not open this image."
++    faces = [f for f in models.detect(image) if f[-1] >= 0.6]
++    if not faces:
++        return None, "No face found. Use a clear, front-facing photo."
++    faces.sort(key=lambda f: -float(f[2] * f[3]))
++    best = faces[0]
++    if len(faces) > 1 and float(faces[1][2] * faces[1][3]) > 0.25 * float(best[2] * best[3]):
++        return None, "More than one face. Use or crop a photo with only this person."
++    if float(best[2]) < ENROLL_FACE_MIN_PX:
++        return None, "The face is too small. Move closer or crop the photo around the face."
++    if float(best[-1]) < ENROLL_SCORE_MIN:
++        return None, "The face is unclear. Use a sharper, well-lit, front-facing photo."
++    return models.embed(image, best), ""
++
++
++# -- matching -----------------------------------------------------------------
++
++def similarities(embedding, profiles: tuple) -> list[tuple[float, str]]:
++    """[(best cosine similarity to that profile's descriptors, profile_id)], best first."""
++    e = normalized(embedding)
++    scores = [(float(np.max(emb @ e)) if len(emb) else -1.0, pid) for pid, _label, emb in profiles]
++    return sorted(scores, reverse=True)
++
++
++def decide(scores: list[tuple[float, str]]) -> tuple[str | None, float]:
++    """One observation's vote: a profile only above MATCH_MIN AND MATCH_MARGIN
++    ahead of the next-best profile; otherwise None (Unknown)."""
++    if not scores:
++        return None, 0.0
++    best, pid = scores[0]
++    second = scores[1][0] if len(scores) > 1 else -1.0
++    if best >= MATCH_MIN and best - second >= MATCH_MARGIN:
++        return pid, best
++    return None, best
++
++
++@dataclass
++class _TrackVotes:
++    votes: deque = field(default_factory=lambda: deque(maxlen=VOTE_WINDOW))  # (t, profile_id | None, score)
++    label: str | None = None   # profile_id currently shown
++
++
++class IdentityMatcher:
++    """Turns per-observation votes into a cautious, track-level label.
++    Pure logic (no OpenCV): one instance per camera session, camera thread only."""
++
++    def __init__(self):
++        self.profiles: tuple = ()
++        self.tracks: dict[int, _TrackVotes] = {}
++        self.conflicts = 0
++
++    def set_profiles(self, profiles: tuple) -> None:
++        self.profiles = tuple(profiles)
++        known = {pid for pid, _l, _e in self.profiles}
++        for state in self.tracks.values():  # a deleted or disabled profile is dropped at once
++            if state.label not in known:
++                state.label = None
++            state.votes = deque(((t, v if v in known else None, s) for t, v, s in state.votes),
++                                maxlen=VOTE_WINDOW)
++
++    def observe(self, track_id: int, t: float, embedding) -> tuple[str | None, float]:
++        vote = decide(similarities(embedding, self.profiles))
++        self.tracks.setdefault(track_id, _TrackVotes()).votes.append((t, vote[0], vote[1]))
++        return vote
++
++    def labels(self, active_ids, t: float) -> dict[int, str | None]:
++        """{track id: profile_id or None} for the active tracks; forgets the others."""
++        active = set(active_ids)
++        for tid in list(self.tracks):
++            if tid not in active:
++                del self.tracks[tid]
++        proposals: dict[int, tuple[str | None, float]] = {}
++        for tid, state in self.tracks.items():
++            recent = [(v, s) for vt, v, s in state.votes if t - vt <= VOTE_MAX_AGE_S]
++            counts = Counter(v for v, _s in recent if v is not None)
++            leader, count = counts.most_common(1)[0] if counts else (None, 0)
++            others = sum(c for p, c in counts.items() if p != leader)
++            label = state.label
++            if leader is not None and count >= VOTES_NEEDED and others == 0 and leader != label:
++                label = leader            # a first label, or a controlled switch
++            if label is not None:
++                against = sum(1 for v, _s in recent if v != label)
++                if against >= DROP_AFTER_MISMATCHES and counts.get(label, 0) == 0:
++                    label = None          # the face is seen and keeps not matching
++            mean = float(np.mean([s for v, s in recent if v == label])) if label and counts.get(label) else 0.0
++            proposals[tid] = (label, mean)
++        # One profile names at most one person at a time: the stronger evidence keeps it.
++        by_profile: dict[str, list[int]] = {}
++        for tid, (label, _mean) in proposals.items():
++            if label is not None:
++                by_profile.setdefault(label, []).append(tid)
++        result = {tid: label for tid, (label, _m) in proposals.items()}
++        for label, tids in by_profile.items():
++            if len(tids) > 1:
++                self.conflicts += 1
++                keep = max(tids, key=lambda tid: (proposals[tid][1], -tid))
++                for tid in tids:
++                    if tid != keep:
++                        result[tid] = None
++        for tid, label in result.items():
++            self.tracks[tid].label = label
++        return {tid: result.get(tid) for tid in active}
++
++
++# -- linking faces to tracked people ------------------------------------------
++
++def assign_faces(faces: np.ndarray, people: list[tuple[int, tuple, np.ndarray | None]]) -> dict[int, int]:
++    """{track id: face row index}. A face belongs to a person when its centre
++    lies in the upper part of that person's box and, if the person's nose or eyes
++    are visible, one of them lies in the face box (grown by 30 %). Each face and
++    each person is used once; ambiguous faces (fitting two people) are skipped."""
++    fits: dict[int, list[int]] = {}
++    for fi, face in enumerate(faces):
++        x, y, w, h = (float(v) for v in face[:4])
++        cx, cy = x + w / 2, y + h / 2
++        gx, gy = 0.3 * w, 0.3 * h
++        for tid, box, joints in people:
++            x1, y1, x2, y2 = box
++            if not (x1 <= cx <= x2 and y1 <= cy <= y2):
++                continue
++            if joints is not None:
++                head = [joints[i] for i in NOSE_EYES
++                        if i < len(joints) and np.isfinite(joints[i]).all() and joints[i][0] > 0 and joints[i][1] > 0]
++                if head and not any(x - gx <= px <= x + w + gx and y - gy <= py <= y + h + gy for px, py in head):
++                    continue
++            elif cy > y1 + 0.5 * (y2 - y1):
++                continue
++            fits.setdefault(fi, []).append(tid)
++    taken, result = set(), {}
++    for fi, tids in fits.items():
++        if len(tids) == 1 and tids[0] not in taken:
++            taken.add(tids[0])
++            result[tids[0]] = fi
++    return result
++
++
++# -- camera-thread engine -----------------------------------------------------
++
++@dataclass
++class IdentityResult:
++    labels: dict           # {track id: display label or "Unknown"} for people in view
++    status: dict           # {"enabled", "state", "backend", "ms", "profiles", "detail"}
++
++
++class IdentityEngine:
++    """Camera-thread side. Call process() once per frame AFTER the fall pipeline;
++    it never touches tracker state. Loads the models lazily when first needed."""
++
++    def __init__(self, control: IdentityControl, model_factory=FaceModels):
++        self.control = control
++        self.model_factory = model_factory
++        self.models = None
++        self.matcher = IdentityMatcher()
++        self._version = -1
++        self._last_run = -1e9
++        self._last_emit = -1e9
++        self._last_payload = None
++        self.ms = 0.0
++        self.state = "off"         # off / ready / missing / error
++        self.detail = ""
++        self.labels: dict[int, str] = {}
++
++    def _sync(self) -> tuple[bool, tuple]:
++        enabled, profiles, version = self.control.snapshot()
++        if version != self._version:
++            self._version = version
++            self.matcher.set_profiles(profiles)
++            if self.state in ("missing", "error") and enabled:
++                self.state, self.models = "off", None  # retry after a change from the window
++        return enabled, profiles
++
++    def process(self, frame, tracks, t: float) -> IdentityResult | None:
++        """Update labels for this frame. Returns a result when the window should
++        hear about it (labels or status changed, or EMIT_EVERY_S passed)."""
++        enabled, profiles = self._sync()
++        visible = [tr for tr in tracks if getattr(tr, "misses", 0) == 0]
++        if not enabled or not profiles:
++            self.labels = {}
++            self.matcher.tracks.clear()
++            if not enabled:
++                self.state, self.detail = "off", ""
++            elif self.state not in ("missing", "error"):
++                self.state, self.detail = "no_profiles", ""
++        elif self.state not in ("missing", "error") and t - self._last_run >= IDENTITY_INTERVAL_S:
++            self._last_run = t
++            try:
++                self._run(frame, visible, t)
++                self.state = "ready"
++            except FileNotFoundError as exc:
++                self.state, self.detail, self.labels = "missing", str(exc), {}
++            except Exception as exc:  # identity must never stop fall monitoring
++                self.state, self.detail, self.labels = "error", f"{type(exc).__name__}: {exc}", {}
++                self.models = None
++        if enabled and profiles and self.state == "ready":
++            names = {pid: label for pid, label, _e in profiles}
++            current = self.matcher.labels([tr.id for tr in visible], t)
++            self.labels = {tr.id: names.get(current.get(tr.id)) or "Unknown" for tr in visible}
++        status = {"enabled": enabled, "state": self.state, "backend": FaceModels.backend,
++                  "ms": round(self.ms, 1), "profiles": len(profiles), "detail": self.detail,
++                  "conflicts": self.matcher.conflicts}
++        payload = (tuple(sorted(self.labels.items())), tuple(sorted((k, v) for k, v in status.items() if k != "ms")))
++        if payload != self._last_payload or t - self._last_emit >= EMIT_EVERY_S:
++            self._last_payload, self._last_emit = payload, t
++            return IdentityResult(dict(self.labels), status)
++        return None
++
++    def _run(self, frame, visible, t: float) -> None:
++        import cv2
++        if self.models is None:
++            self.models = self.model_factory()
++        start = time.perf_counter()
++        h, w = frame.shape[:2]
++        scale = min(1.0, DETECT_MAX_WIDTH / float(w))
++        small = cv2.resize(frame, (int(w * scale), int(h * scale)), interpolation=cv2.INTER_AREA) if scale < 1 else frame
++        faces = self.models.detect(small)
++        if len(faces):
++            faces = faces.copy()
++            faces[:, :14] /= scale  # back to full-frame pixels
++            faces = faces[(faces[:, -1] >= LIVE_SCORE_MIN) & (faces[:, 2] >= LIVE_FACE_MIN_PX)]
++        people = [(tr.id, tr.box, getattr(tr, "joints", None)) for tr in visible]
++        for tid, fi in assign_faces(faces, people).items():
++            self.matcher.observe(tid, t, self.models.embed(frame, faces[fi]))
++        took = (time.perf_counter() - start) * 1000.0
++        self.ms = took if self.ms == 0 else self.ms + 0.3 * (took - self.ms)
++
++
++ID_BGR = (255, 200, 90)  # light blue tag (OpenCV BGR); distinct from the posture colours
++
++
++def draw_identity_labels(frame, tracks, labels: dict) -> None:
++    """Draw "ID: <name>" / "ID: Unknown" under each visible person's box, on a
++    DISPLAY copy only (the camera thread never draws this on recorded frames)."""
++    import cv2
++    for tr in tracks:
++        if getattr(tr, "misses", 0) != 0 or tr.id not in labels:
++            continue
++        x1, _y1, _x2, y2 = (int(v) for v in tr.box)
++        text = f"ID: {labels[tr.id]}"
++        y = min(frame.shape[0] - 8, y2 + 20)
++        cv2.putText(frame, text, (max(4, x1), y), cv2.FONT_HERSHEY_SIMPLEX, .6, (0, 0, 0), 4, cv2.LINE_AA)
++        cv2.putText(frame, text, (max(4, x1), y), cv2.FONT_HERSHEY_SIMPLEX, .6, ID_BGR, 2, cv2.LINE_AA)
+diff --git a/app_modules/identitydialog.py b/app_modules/identitydialog.py
+new file mode 100644
+index 0000000..164a5e0
+--- /dev/null
++++ b/app_modules/identitydialog.py
+@@ -0,0 +1,259 @@
++"""Demo identities: enrol, review, rename, switch off and delete up to three
++consenting participants (GUI thread). See identity.py and docs/PERSON_IDENTITY_DEMO.md."""
++from __future__ import annotations
++
++from pathlib import Path
++
++from PySide6.QtWidgets import QDialogButtonBox, QFileDialog, QInputDialog, QListWidget, QListWidgetItem
++
++from .common import (QCheckBox, QDialog, QFont, QHBoxLayout, QLineEdit, QMessageBox, QPushButton, Qt,
++                     QVBoxLayout, Signal, Slot, make_label)
++from .identity import (DETECTOR_FILE, MAX_PHOTOS, MAX_PROFILES, RECOGNIZER_FILE, SIMILAR_PROFILE, FaceModels,
++                       ProfileStore, clean_label, enrolment_descriptor, models_missing, read_image, similarities)
++
++PRIVACY_TEXT = (
++    "Experimental, for a supervised demo only. Ask each participant first, and use an alias if they prefer. "
++    "Each photo is read once on this computer to make a face descriptor (128 numbers); the photo itself is "
++    "not copied or kept. Names appear only in this window's live view and Cases list — never in caregiver "
++    "alerts, fall videos or the fall log — and naming a person never changes how a fall is detected or rated. "
++    "When the evidence is weak the person is shown as Unknown.")
++PHOTO_TIPS = ("Use 3–5 photos of this person alone: facing the camera, good light, face large and sharp, "
++              "no sunglasses or mask.")
++MODEL_HELP = (f"Face models are missing. Download {DETECTOR_FILE} (MIT) and {RECOGNIZER_FILE} (Apache-2.0) "
++              "from the OpenCV Zoo and put them in the models/ folder. Nothing is downloaded automatically.")
++
++
++class AddProfileDialog(QDialog):
++    """Name, photos and consent for one new profile."""
++
++    def __init__(self, store: ProfileStore, models_factory=FaceModels, parent=None):
++        super().__init__(parent)
++        self.setWindowTitle("Add a demo participant")
++        self.setMinimumWidth(460)
++        self.store = store
++        self._models_factory = models_factory
++        self._models = None
++        self.descriptors: list = []
++        layout = QVBoxLayout(self)
++        layout.setSpacing(10)
++        layout.addWidget(make_label("Display name or alias", 13, QFont.Weight.DemiBold))
++        self.name_edit = QLineEdit()
++        self.name_edit.setAccessibleName("Display name or alias")
++        self.name_edit.setPlaceholderText("e.g. Participant A")
++        self.name_edit.textChanged.connect(self._refresh)
++        layout.addWidget(self.name_edit)
++        layout.addWidget(make_label(PHOTO_TIPS, 12, obj="muted", wrap=True))
++        self.photo_button = QPushButton("Choose photos…")
++        self.photo_button.setObjectName("ghost")
++        self.photo_button.clicked.connect(self._choose_photos)
++        layout.addWidget(self.photo_button, alignment=Qt.AlignmentFlag.AlignLeft)
++        self.results = QListWidget()
++        self.results.setAccessibleName("Photo results")
++        self.results.setMinimumHeight(110)
++        layout.addWidget(self.results)
++        self.consent = QCheckBox("This person has agreed to take part, knows what is stored and how to delete it")
++        self.consent.setAccessibleName("Participant consent")
++        self.consent.toggled.connect(self._refresh)
++        layout.addWidget(self.consent)
++        self.problem = make_label("", 12, obj="muted", wrap=True)
++        layout.addWidget(self.problem)
++        self.buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
++        self.buttons.accepted.connect(self.accept)
++        self.buttons.rejected.connect(self.reject)
++        layout.addWidget(self.buttons)
++        self._refresh()
++
++    def _choose_photos(self) -> None:
++        paths, _filter = QFileDialog.getOpenFileNames(self, "Choose photos", str(Path.home()),
++                                                      "Images (*.jpg *.jpeg *.png *.bmp *.webp)")
++        if paths:
++            self.add_photos(paths)
++
++    def add_photos(self, paths) -> None:
++        """Make a descriptor for each photo; list the result and the reason for any refusal."""
++        if self._models is None:
++            try:
++                self._models = self._models_factory()
++            except FileNotFoundError:
++                QMessageBox.warning(self, "Face models missing", MODEL_HELP)
++                return
++            except Exception as exc:
++                QMessageBox.warning(self, "Face models", f"Could not load the face models: {type(exc).__name__}: {exc}")
++                return
++        others = self.store.snapshot()
++        for path in paths:
++            name = Path(path).name
++            if len(self.descriptors) >= MAX_PHOTOS:
++                self.results.addItem(f"✗ {name}: at most {MAX_PHOTOS} photos per person")
++                continue
++            descriptor, reason = enrolment_descriptor(self._models, read_image(path))
++            if descriptor is not None and others:
++                score, pid = similarities(descriptor, others)[0]
++                if score >= SIMILAR_PROFILE:
++                    label = next(lbl for p, lbl, _e in others if p == pid)
++                    descriptor, reason = None, f"looks too similar to {label}; use a clearer photo"
++            if descriptor is None:
++                self.results.addItem(f"✗ {name}: {reason}")
++            else:
++                self.descriptors.append(descriptor)
++                self.results.addItem(f"✓ {name}: face found")
++        self._refresh()
++
++    def _refresh(self) -> None:
++        label, reason = clean_label(self.name_edit.text())
++        if self.name_edit.text().strip() and label is None:
++            problem = reason
++        elif not self.descriptors:
++            problem = "Add at least one usable photo (3–5 recommended)."
++        elif not self.consent.isChecked():
++            problem = "Confirm the participant's consent to save."
++        else:
++            problem = ""
++        self.problem.setText(problem)
++        self.buttons.button(QDialogButtonBox.StandardButton.Save).setEnabled(
++            label is not None and bool(self.descriptors) and self.consent.isChecked())
++
++    def accept(self) -> None:
++        try:
++            self.store.add(self.name_edit.text(), self.descriptors)
++        except ValueError as exc:
++            self.problem.setText(str(exc))
++            return
++        super().accept()
++
++
++class IdentityDialog(QDialog):
++    """List of demo profiles with add, rename, on/off and delete."""
++    profiles_changed = Signal()
++
++    def __init__(self, store: ProfileStore, models_factory=FaceModels, parent=None):
++        super().__init__(parent)
++        self.setWindowTitle("Demo identities")
++        self.setMinimumWidth(520)
++        self.store = store
++        self._models_factory = models_factory
++        layout = QVBoxLayout(self)
++        layout.setSpacing(10)
++        layout.addWidget(make_label("Demo identities (experimental)", 16, QFont.Weight.Bold))
++        layout.addWidget(make_label(PRIVACY_TEXT, 12, obj="muted", wrap=True))
++        self.model_status = make_label("", 12, obj="muted", wrap=True)
++        layout.addWidget(self.model_status)
++        self.list = QListWidget()
++        self.list.setAccessibleName("Enrolled participants")
++        self.list.itemChanged.connect(self._item_toggled)
++        self.list.currentRowChanged.connect(lambda _row: self._refresh_buttons())
++        layout.addWidget(self.list)
++        row = QHBoxLayout()
++        self.add_button = QPushButton("Add person…")
++        self.rename_button = QPushButton("Rename…")
++        self.delete_button = QPushButton("Delete")
++        for button in (self.add_button, self.rename_button, self.delete_button):
++            button.setObjectName("ghost")
++            row.addWidget(button)
++        row.addStretch()
++        layout.addLayout(row)
++        self.delete_all_button = QPushButton("Delete all identity data…")
++        self.delete_all_button.setObjectName("ghost")
++        layout.addWidget(self.delete_all_button, alignment=Qt.AlignmentFlag.AlignLeft)
++        close = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
++        close.rejected.connect(self.reject)
++        layout.addWidget(close)
++        self.add_button.clicked.connect(self.add_profile)
++        self.rename_button.clicked.connect(self.rename_profile)
++        self.delete_button.clicked.connect(self.delete_profile)
++        self.delete_all_button.clicked.connect(self.delete_all)
++        self.refresh()
++
++    def refresh(self) -> None:
++        missing = models_missing()
++        self.model_status.setText(MODEL_HELP if missing else f"Face models ready: {FaceModels.backend}.")
++        if self.store.error:
++            self.model_status.setText(self.store.error)
++        self.list.blockSignals(True)
++        self.list.clear()
++        for profile in self.store.profiles:
++            note = "" if profile.compatible else " · needs new photos (different model)"
++            item = QListWidgetItem(f"{profile.display_label} · {len(profile.embeddings)} photo(s) · "
++                                   f"added {profile.created_at[:10]}{note}")
++            item.setData(Qt.ItemDataRole.UserRole, profile.profile_id)
++            item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
++            item.setCheckState(Qt.CheckState.Checked if profile.enabled else Qt.CheckState.Unchecked)
++            item.setToolTip("Untick to stop naming this person without deleting the profile.")
++            self.list.addItem(item)
++        self.list.blockSignals(False)
++        self._refresh_buttons()
++
++    def _refresh_buttons(self) -> None:
++        selected = self._selected_id() is not None
++        self.add_button.setEnabled(len(self.store.profiles) < MAX_PROFILES)
++        self.add_button.setToolTip("" if len(self.store.profiles) < MAX_PROFILES
++                                   else f"The demo holds at most {MAX_PROFILES} people.")
++        self.rename_button.setEnabled(selected)
++        self.delete_button.setEnabled(selected)
++        self.delete_all_button.setEnabled(bool(self.store.profiles) or self.store.directory.exists())
++
++    def _selected_id(self) -> str | None:
++        item = self.list.currentItem()
++        return item.data(Qt.ItemDataRole.UserRole) if item is not None else None
++
++    def _changed(self) -> None:
++        self.refresh()
++        self.profiles_changed.emit()
++
++    @Slot(QListWidgetItem)
++    def _item_toggled(self, item: QListWidgetItem) -> None:
++        self.store.set_enabled(item.data(Qt.ItemDataRole.UserRole), item.checkState() == Qt.CheckState.Checked)
++        self.profiles_changed.emit()
++
++    @Slot()
++    def add_profile(self) -> None:
++        dialog = AddProfileDialog(self.store, self._models_factory, self)
++        if dialog.exec() == QDialog.DialogCode.Accepted:
++            self._changed()
++
++    @Slot()
++    def rename_profile(self) -> None:
++        pid = self._selected_id()
++        profile = self.store.get(pid) if pid else None
++        if profile is None:
++            return
++        text, ok = QInputDialog.getText(self, "Rename", "Display name or alias", text=profile.display_label)
++        if not ok:
++            return
++        try:
++            self.store.rename(pid, text)
++        except ValueError as exc:
++            QMessageBox.warning(self, "Rename", str(exc))
++            return
++        self._changed()
++
++    def _confirm(self, title: str, text: str, action: str) -> bool:
++        box = QMessageBox(self)
++        box.setIcon(QMessageBox.Icon.Warning)
++        box.setWindowTitle(title)
++        box.setText(text)
++        box.setInformativeText("This cannot be undone. Monitoring and fall detection are not affected.")
++        confirm = box.addButton(action, QMessageBox.ButtonRole.DestructiveRole)
++        cancel = box.addButton(QMessageBox.StandardButton.Cancel)
++        box.setDefaultButton(cancel)
++        box.setEscapeButton(cancel)
++        box.exec()
++        return box.clickedButton() is confirm
++
++    @Slot()
++    def delete_profile(self) -> None:
++        pid = self._selected_id()
++        profile = self.store.get(pid) if pid else None
++        if profile is None:
++            return
++        if self._confirm("Delete profile", f"Delete {profile.display_label}'s profile and face descriptors?",
++                         "Delete profile"):
++            self.store.delete(pid)
++            self._changed()
++
++    @Slot()
++    def delete_all(self) -> None:
++        if self._confirm("Delete all identity data",
++                         "Delete every demo profile and all stored face descriptors?", "Delete everything"):
++            self.store.delete_all()
++            self._changed()
+diff --git a/app_modules/mainwindow.py b/app_modules/mainwindow.py
+index 3e4d67b..08acff7 100644
+--- a/app_modules/mainwindow.py
++++ b/app_modules/mainwindow.py
+@@ -13,6 +13,8 @@ from .casepanel import CasePanel
+ from .diagnostics import DiagnosticsPopover
+ from .fallanalysis import HISTORY_SECONDS, PRIORITY_STYLE
+ from .falllog import FallLog
++from .identity import FaceModels, IdentityControl, ProfileStore, models_missing
++from .identitydialog import IdentityDialog
+ from .notifypolicy import NotifyPlanner, NotifySnapshot
+ from .recorder import (RECORD_INTERVAL_RANGE, RECORD_INTERVAL_S, RECORDINGS_DIR, ClipMatcher, FallRecorder,
+                        cache_size, clear_cache)
+@@ -148,6 +150,14 @@ class MainWindow(QMainWindow):
+         self.alarm = AlarmSound(self)
+         self.settings = QSettings("Vertebrate", "Vertebrate")  # per-user, per-device preferences
+         self.motion = MotionController(self)
++        # Experimental demo identities (identity.py): local profiles, the on/off
++        # switch the camera thread reads, and the latest labels for the Cases list.
++        self.identity_store = ProfileStore()
++        self.identity_control = IdentityControl(self._setting_bool("identity/enabled", False),
++                                                self.identity_store.snapshot())
++        self._identity_labels: dict[int, str] = {}
++        self._identity_status: dict | None = None
++        self.identity_dialog = None
+         self.notifier = DiscordNotifier(self.settings, self)  # caregiver alerts (off until set up)
+         self.notifier.result.connect(self.notification_result)
+         # Fall video (recorder.py): the recorder of the current or last camera session,
+@@ -234,6 +244,11 @@ class MainWindow(QMainWindow):
+         device = make_label(self.fall_log.device, 12, obj="chip")
+         device.setToolTip("This device. Its fall log and alarm setting are kept separately.")
+         row.addWidget(device)
++        self.identity_chip = make_label("ID on", 12, QFont.Weight.DemiBold, obj="chip")
++        self.identity_chip.setAccessibleName("Demo identity matching is on")
++        self.identity_chip.setToolTip("Demo identity matching is on (experimental). Names show only in this window.")
++        self.identity_chip.setVisible(self.identity_control.snapshot()[0])
++        row.addWidget(self.identity_chip)
+         self.clock_label = make_label("", 13, mono=True, obj="muted")
+         row.addWidget(self.clock_label)
+         row.addSpacing(4)
+@@ -374,6 +389,7 @@ class MainWindow(QMainWindow):
+         column.addWidget(self._build_alarm_card())
+         column.addWidget(self._build_caregiver_card())
+         column.addWidget(self._build_video_card())
++        column.addWidget(self._build_identity_card())
+         column.addWidget(self._build_stats_card())
+         column.addStretch()
+         scroll.setWidget(inner)
+@@ -487,6 +503,86 @@ class MainWindow(QMainWindow):
+         self.refresh_video_card()
+         return self.video_card
+ 
++    def _build_identity_card(self) -> QFrame:
++        self.identity_card = _CollapsibleCard("Demo identities")
++        layout = self.identity_card.content
++        self.identity_toggle = QCheckBox("Name enrolled people (experimental)")
++        self.identity_toggle.setAccessibleName("Name enrolled people")
++        self.identity_toggle.setToolTip("Matches faces in the live view against up to three enrolled, consenting "
++                                        "participants. Shows Unknown when unsure. Never affects fall detection.")
++        self.identity_toggle.setChecked(self.identity_control.snapshot()[0])
++        self.identity_toggle.toggled.connect(self._identity_toggled)
++        layout.addWidget(self.identity_toggle)
++        self.identity_detail = make_label("", 12, obj="muted", wrap=True)
++        layout.addWidget(self.identity_detail)
++        self.identity_button = QPushButton("Manage profiles…")
++        self.identity_button.setObjectName("ghost")
++        self.identity_button.setAccessibleName("Manage demo identity profiles")
++        self.identity_button.setCursor(Qt.CursorShape.PointingHandCursor)
++        self.identity_button.clicked.connect(self.open_identities)
++        layout.addWidget(self.identity_button, alignment=Qt.AlignmentFlag.AlignLeft)
++        self.refresh_identity_card()
++        return self.identity_card
++
++    @Slot(bool)
++    def _identity_toggled(self, enabled: bool) -> None:
++        self.settings.setValue("identity/enabled", enabled)
++        self.identity_control.set_enabled(enabled)
++        if not enabled:
++            self._identity_labels = {}
++            self._refresh_cases()
++        self.identity_chip.setVisible(enabled)
++        self.refresh_identity_card()
++
++    def refresh_identity_card(self) -> None:
++        count = len(self.identity_store.profiles)
++        active = len(self.identity_store.snapshot())
++        enabled = self.identity_toggle.isChecked()
++        status = self._identity_status or {}
++        if self.identity_store.error:
++            detail = self.identity_store.error
++        elif models_missing():
++            detail = "Face model files are missing in models/ (see README). Fall monitoring is not affected."
++        elif not enabled:
++            detail = f"Off. {count} of 3 profiles enrolled."
++        elif status.get("state") == "error":
++            detail = f"Stopped after an error; fall monitoring goes on. {status.get('detail', '')}"
++        elif not active:
++            detail = "On, but no enabled profiles. Add people under Manage profiles."
++        else:
++            named = sum(1 for label in self._identity_labels.values() if label != "Unknown")
++            live = f" · {named} named now" if self.worker is not None and self._identity_labels else ""
++            detail = f"On · {active} profile(s){live}. Names show only in this window; never in alerts, video or the log."
++        self.identity_detail.setText(detail)
++        self.identity_card.summary.setText(f"ID {'on' if enabled else 'off'} · {count} enrolled")
++
++    @Slot()
++    def open_identities(self) -> None:
++        if self.identity_dialog is None:
++            self.identity_dialog = IdentityDialog(self.identity_store, FaceModels, self)
++            self.identity_dialog.profiles_changed.connect(self._identity_profiles_changed)
++        self.identity_dialog.refresh()
++        self.identity_dialog.show()
++        self.identity_dialog.raise_()
++        self.identity_dialog.activateWindow()
++
++    @Slot()
++    def _identity_profiles_changed(self) -> None:
++        self.identity_control.set_profiles(self.identity_store.snapshot())
++        self.refresh_identity_card()
++
++    @Slot(object)
++    def show_identity(self, result) -> None:
++        """Latest demo identity labels and status from the camera thread (never
++        used by the fall log, alarm, notification planners or fall video)."""
++        if self.sender() is not self.worker or self._stopping:
++            return
++        self._identity_labels = dict(result.labels) if self.identity_toggle.isChecked() else {}
++        self._identity_status = dict(result.status)
++        self.diagnostics.record_identity(self._identity_status)
++        self.refresh_identity_card()
++        self._refresh_cases()
++
+     def _setting_bool(self, key: str, default: bool) -> bool:
+         value = self.settings.value(key, default)
+         return value.lower() in ("1", "true", "yes") if isinstance(value, str) else bool(value)
+@@ -862,6 +958,7 @@ class MainWindow(QMainWindow):
+             state=self._state, reports=self._aftermath, current=current,
+             priority=priority,
+             last_finished=self.fall_log.last_finished, streak=self._evidence, leader_id=self._leader_id,
++            names=self._identity_labels,
+         )
+         active = (sum(self._aftermath.get(pid, {}).get("status") != "recovered"
+                       for pid in current["people"]) if current is not None else 0)
+@@ -909,7 +1006,8 @@ class MainWindow(QMainWindow):
+         self.video.show_message("Starting camera…", "Loading the pose model. This takes a few seconds.")
+         self.recorder = (FallRecorder(self.video_interval.value(), on_clip=self.clip_ready.emit)
+                          if self.video_toggle.isChecked() else None)
+-        self.worker = CameraThread(self, recorder=self.recorder)
++        self.worker = CameraThread(self, recorder=self.recorder, identity=self.identity_control)
++        self.worker.identity_ready.connect(self.show_identity, Qt.ConnectionType.QueuedConnection)
+         self.worker.frame_ready.connect(self.show_frame, Qt.ConnectionType.QueuedConnection)
+         self.worker.stats_ready.connect(self.show_stats, Qt.ConnectionType.QueuedConnection)
+         self.worker.error.connect(self.show_error, Qt.ConnectionType.QueuedConnection)
+@@ -1018,6 +1116,10 @@ class MainWindow(QMainWindow):
+         self._frame_times.clear()
+         self._detect_fps = None
+         self._evidence = 0
++        self._identity_labels = {}
++        self._identity_status = None
++        self.diagnostics.record_identity(None)
++        self.refresh_identity_card()
+         self.start_button.setEnabled(True)
+         self.stop_button.setEnabled(False)
+         if self._error:
+diff --git a/docs/PERSON_IDENTITY_DEMO.md b/docs/PERSON_IDENTITY_DEMO.md
+new file mode 100644
+index 0000000..67edec5
+--- /dev/null
++++ b/docs/PERSON_IDENTITY_DEMO.md
+@@ -0,0 +1,152 @@
++# Demo identities — design as built (supersedes the person-identification blueprint)
++
++**Status:** implemented 21 Dec 2026 on top of `38b849d`; experimental. Logic,
++storage, UI and fall-pipeline independence are covered by automated tests
++with stand-in face models. **Not yet run with the real face-model files, a
++camera or real participants**, so no matching accuracy, speed or error rate
++is known. The thresholds below are provisional.
++
++## What it does
++
++An operator enrols up to **three** consenting participants, each with a display
++name or alias and 1–5 photos. While monitoring with **Name enrolled people**
++switched on, a person whose face matches one profile strongly, consistently and
++unambiguously gets an `ID: <name>` tag under their box in the live view and
++`· <name>` beside their number in the Cases list. Everyone else, and anyone the
++system is unsure about, shows `ID: Unknown`. The temporary track ID (`#2`)
++stays the continuity key; the name is only an annotation on it.
++
++It is a supervised demo aid. It is **not** an access-control system, proof of
++identity, or an input to any care or safety decision.
++
++## Decisions
++
++| Question | Decision | Why |
++|---|---|---|
++| Method | **Face recognition**: OpenCV `FaceDetectorYN` (YuNet 2023mar) + `FaceRecognizerSF` (SFace 2021dec, 128-number descriptor, cosine similarity) | Ships inside the pinned `opencv-python` 4.12 (no new Python package, no PyTorch model, same on Windows and macOS, CPU only, offline). Works from ordinary photos. |
++| Rejected: person re-identification (whole-body appearance) | Not built | Needs an extra PyTorch re-ID model (e.g. torchreid/OSNet), changes with clothing, posture and angle; a fallen person looks nothing like their standing photo. Weak for a "photos supplied in advance" demo. |
++| Rejected: hybrid face + body | Not built | Twice the failure modes and no way to validate it here; can be revisited after the face-only validation. |
++| Manual operator association | Not built now; the recommended fallback | If the live validation below shows wrong-person matches or too many Unknowns, a "assign this track to profile X" control is the honest alternative. |
++| Model licences | YuNet: MIT; SFace: Apache-2.0 (OpenCV Zoo model directories); OpenCV: Apache-2.0 | Compatible with the project's MIT code; no new AGPL or non-commercial terms. Insightface/ArcFace packs were avoided (non-commercial). |
++| Model files | `models/face_detection_yunet_2023mar.onnx`, `models/face_recognition_sface_2021dec.onnx`, placed by hand | Same rule as the YOLO weights: never downloaded by the app; `*.onnx` is Git-ignored. Missing files only switch identity off. |
++| Fall pipeline | Untouched | Identity runs after `annotate()`, the tracker update and the recorder, reads tracks without changing them, and never feeds the fall log, notify planner, Discord, alarm or fall video. |
++
++## Architecture
++
++```text
++Enrolment (GUI thread)                    Camera thread (per frame, after the fall pipeline)
++ photos -> YuNet -> 1 face -> SFace        YOLO -> annotate() -> tracker -> recorder.feed(frame)
++   -> descriptor (photo not kept)            |
++   -> ProfileStore: runtime/identity/        IdentityEngine.process(frame, tracks, t)  [every 0.5 s]
++      profiles.json                            YuNet on a <=960 px copy -> faces
++   -> IdentityControl.set_profiles()  ---->    face <-> person: face centre in the box AND
++ Toggle -> IdentityControl.set_enabled()        nose/eye keypoint inside the face
++                                               SFace descriptor -> IdentityMatcher votes
++                                               labels drawn on a DISPLAY COPY only
++                                             frame_ready (unchanged)
++                                             identity_ready(object) -> window: Cases names,
++                                                                       Diagnostics, card
++```
++
++* `app_modules/identity.py` — `ProfileStore`, `IdentityControl` (thread-safe
++  switch + profile snapshot), `FaceModels` (OpenCV wrapper, one per thread),
++  `enrolment_descriptor()`, `IdentityMatcher` (pure logic), `assign_faces()`,
++  `IdentityEngine` (camera thread), `draw_identity_labels()`.
++* `app_modules/identitydialog.py` — profile manager and the add-person dialog.
++* `CameraThread(identity=)` and the new `identity_ready = Signal(object)`;
++  `frame_ready` is unchanged.
++
++## Matching rules (provisional; tune with the validation below)
++
++1. Live faces count only with detector confidence ≥ 0.85 and width ≥ 40 px.
++2. A face belongs to a person only if its centre is inside their box and, when
++   their nose or eyes are visible, one of those is inside the face (grown 30 %).
++   A face fitting two people is skipped.
++3. One observation votes for a profile only if its best cosine similarity is
++   ≥ `MATCH_MIN` = 0.45 **and** ≥ `MATCH_MARGIN` = 0.08 above the next-best
++   profile; otherwise it votes Unknown.
++4. A name is shown after `VOTES_NEEDED` = 3 agreeing votes among the last 6
++   (within 6 s) with **no** vote for another profile. One frame never names or
++   renames anyone; a different name needs a clean window of its own votes.
++5. A shown name goes back to Unknown after 4 recent observations of the face
++   that do not support it.
++6. One profile names at most one person at a time (the stronger evidence keeps
++   it; the conflict count is reported).
++7. Faces are looked for at most every 0.5 s; deleting, disabling or switching
++   off takes effect on the next frame.
++
++OpenCV's own SFace cut-off on LFW is 0.363; 0.45 is deliberately stricter.
++None of these numbers is a measured accuracy for Vertebrate.
++
++## Data lifecycle
++
++| Data | Where | Kept | Deleted by |
++|---|---|---|---|
++| Reference photos | Read from where the operator picked them | **Not copied or kept** | — |
++| Face descriptors (≤ 5 × 128 numbers per person), alias, random `profile_id`, created and consent times, model id, on/off flag | `runtime/identity/profiles.json` (Git-ignored), written atomically | Until deleted | **Delete** (one profile) or **Delete all identity data…** (removes the folder) |
++| Live faces and descriptors | Camera-thread memory | One camera session (votes ≤ 6 s) | Stopping the camera |
++| On/off switch | `QSettings` `identity/enabled` (default off) | Until changed | — |
++
++Names are never written to the fall log, caregiver messages, the fall video
++(labels are drawn after the recorder has the frame) or the performance log.
++Descriptors from a different model id are not used ("needs new photos").
++
++## Participant briefing (read before enrolling)
++
++> This demo can show your chosen name next to you on this laptop's screen. We
++> take 3–5 photos of your face, turn each into a list of numbers on this
++> laptop, and do not keep the photos. The numbers stay in one file on this
++> laptop until you ask us to delete them, which takes one click. Nothing is
++> uploaded. The name is never sent in alerts or videos and does not change how
++> a fall is detected. It can be wrong: it shows "Unknown" when unsure. You can
++> say no, use an alias, or withdraw at any time.
++
++Check any local rules on biometric data for the demo venue before collecting
++photos. Do not use this feature for attendance, discipline, access or care
++decisions.
++
++## Setup
++
++1. Download from the OpenCV Zoo (official model directories):
++   `face_detection_yunet_2023mar.onnx` (models/face_detection_yunet, MIT) and
++   `face_recognition_sface_2021dec.onnx` (models/face_recognition_sface,
++   Apache-2.0). Put both in `models/`. Record their SHA-256 in
++   `models/manifest.json`.
++2. Start the app, open **Demo identities › Manage profiles…**, add each
++   participant (alias, 3–5 photos, consent box), then tick **Name enrolled
++   people**. The header shows **ID on**; Diagnostics shows the backend, the
++   time per identity pass and any error.
++
++## Validation plan (before any demo claim)
++
++Use only the three consenting participants plus 2–3 people who are **not**
++enrolled. Record short clips (or live sessions) under these conditions:
++front, three-quarter and side views; facing away; 1, 2 and 4 m; walking;
++partly hidden face (hand, mask, hair); dim and bright light; a fall onto a mat
++(face down or turned away); two participants side by side.
++
++Per participant and condition record: correct names; **wrong-person names**
++(the critical metric — any one is a reason to tighten `MATCH_MIN` /
++`MATCH_MARGIN`); Unknowns; seconds to a stable name; name switches; time per
++identity pass (Diagnostics) and the detector frame rate with identity on vs
++off (`runtime/logs/performance/`). Confirm that fall confirmation, priority,
++the fall log, Discord messages and the fall video are identical with identity
++on and off.
++
++Report results as "in this demo, with these people and conditions"; never as
++a general or demographic accuracy rate. If wrong-person names cannot be
++eliminated, switch to manual association.
++
++## Known limitations
++
++* Faces turned away, small (far away), hidden, blurred or poorly lit stay
++  Unknown — including, usually, a person lying face-down after a fall. A name
++  shown before the fall stays on the track only while the tracker keeps the
++  same ID.
++* Lookalikes, twins and photos of a person can be confused; there is no
++  liveness check.
++* Thresholds are provisional; no measured accuracy, speed or error rate exists.
++* Face recognition accuracy can differ across ages, skin tones and lighting;
++  three participants cannot show whether it does.
++* Real-model behaviour (OpenCV `FaceDetectorYN` / `FaceRecognizerSF` with the
++  ONNX files) was not exercised by the automated tests, which use fakes.
+diff --git a/models/manifest.json b/models/manifest.json
+index 4b46a8b..9a52c1c 100644
+--- a/models/manifest.json
++++ b/models/manifest.json
+@@ -11,6 +11,26 @@
+       "ultralytics_version": "8.3.203",
+       "default_imgsz": 512,
+       "license": "AGPL-3.0"
++    },
++    {
++      "name": "face_detection_yunet_2023mar.onnx",
++      "relative_path": "models/face_detection_yunet_2023mar.onnx",
++      "task": "face detection (optional demo identities)",
++      "sha256": null,
++      "size_bytes": null,
++      "source_url": "https://github.com/opencv/opencv_zoo/tree/main/models/face_detection_yunet",
++      "license": "MIT",
++      "note": "Fill in sha256 and size_bytes after downloading; not checked at startup."
++    },
++    {
++      "name": "face_recognition_sface_2021dec.onnx",
++      "relative_path": "models/face_recognition_sface_2021dec.onnx",
++      "task": "face recognition (optional demo identities)",
++      "sha256": null,
++      "size_bytes": null,
++      "source_url": "https://github.com/opencv/opencv_zoo/tree/main/models/face_recognition_sface",
++      "license": "Apache-2.0",
++      "note": "Fill in sha256 and size_bytes after downloading; not checked at startup."
+     }
+   ]
+ }
+diff --git a/tests/test_identity.py b/tests/test_identity.py
+new file mode 100644
+index 0000000..1978a0e
+--- /dev/null
++++ b/tests/test_identity.py
+@@ -0,0 +1,402 @@
++"""Experimental demo identities (app_modules/identity.py): cautious matching,
++profile lifecycle, face-to-person linking, failure handling and independence
++from the fall pipeline. No camera and no face-model files are needed: the
++OpenCV models are replaced by small fakes.
++
++Run from the project folder:
++    macOS    .venv/bin/python -m unittest tests.test_identity -v
++"""
++import json
++import re
++import sys
++import unittest
++from pathlib import Path
++from tempfile import TemporaryDirectory
++from unittest.mock import patch
++
++import numpy as np
++
++ROOT = Path(__file__).resolve().parent.parent
++sys.path.insert(0, str(ROOT))
++
++from app_modules import identity  # noqa: E402
++from app_modules.identity import (  # noqa: E402
++    DROP_AFTER_MISMATCHES, IDENTITY_INTERVAL_S, MATCH_MIN, MAX_PROFILES, VOTES_NEEDED, VOTE_WINDOW,
++    IdentityControl, IdentityEngine, IdentityMatcher, ProfileStore, assign_faces, clean_label, decide,
++    draw_identity_labels, enrolment_descriptor, similarities,
++)
++from app_modules.tracking import PersonTracker  # noqa: E402
++
++RNG = np.random.default_rng(7)
++
++
++def unit(v):
++    v = np.asarray(v, dtype=np.float32)
++    return v / np.linalg.norm(v)
++
++
++def orthonormal(n):
++    q, _r = np.linalg.qr(RNG.normal(size=(128, n)))
++    return [unit(q[:, i]) for i in range(n)]
++
++
++A, B, C, OTHER = orthonormal(4)
++
++
++def near(base, similarity, other=OTHER):
++    """A unit vector whose cosine similarity to `base` is `similarity` (other is orthogonal to base)."""
++    return unit(similarity * base + np.sqrt(1 - similarity ** 2) * other)
++
++
++PROFILES = (("pa", "Alex", np.array([A])), ("pb", "Bea", np.array([B])), ("pc", "Chen", np.array([C])))
++
++
++class MatcherTest(unittest.TestCase):
++    def setUp(self):
++        self.m = IdentityMatcher()
++        self.m.set_profiles(PROFILES)
++
++    def feed(self, tid, vectors, t0=0.0):
++        for i, v in enumerate(vectors):
++            self.m.observe(tid, t0 + i * 0.5, v)
++        return t0 + (len(vectors) - 1) * 0.5
++
++    def test_one_strong_observation_never_names(self):
++        t = self.feed(1, [near(A, 0.8)])
++        self.assertEqual(self.m.labels([1], t), {1: None})
++
++    def test_agreeing_observations_name_the_person(self):
++        t = self.feed(1, [near(A, 0.7)] * VOTES_NEEDED)
++        self.assertEqual(self.m.labels([1], t), {1: "pa"})
++
++    def test_below_the_absolute_threshold_stays_unknown(self):
++        t = self.feed(1, [near(A, MATCH_MIN - 0.05)] * VOTE_WINDOW)
++        self.assertEqual(self.m.labels([1], t), {1: None})
++
++    def test_ambiguous_between_two_profiles_stays_unknown(self):
++        both = unit(A + B)  # equally like Alex and Bea
++        self.assertIsNone(decide(similarities(both, PROFILES))[0])
++        t = self.feed(1, [both] * VOTE_WINDOW)
++        self.assertEqual(self.m.labels([1], t), {1: None})
++
++    def test_conflicting_votes_block_a_label(self):
++        t = self.feed(1, [near(A, 0.7), near(B, 0.7), near(A, 0.7), near(A, 0.7)])
++        self.assertEqual(self.m.labels([1], t), {1: None})
++
++    def test_one_profile_names_at_most_one_person(self):
++        self.feed(1, [near(A, 0.9)] * VOTES_NEEDED)
++        t = self.feed(2, [near(A, 0.6)] * VOTES_NEEDED)
++        labels = self.m.labels([1, 2], t)
++        self.assertEqual(labels, {1: "pa", 2: None})  # stronger evidence keeps the name
++        self.assertGreaterEqual(self.m.conflicts, 1)
++
++    def test_a_single_different_match_does_not_rename(self):
++        t = self.feed(1, [near(A, 0.7)] * VOTES_NEEDED)
++        self.assertEqual(self.m.labels([1], t), {1: "pa"})
++        self.m.observe(1, t + 0.5, near(B, 0.9))
++        self.assertEqual(self.m.labels([1], t + 0.5), {1: "pa"})
++        # Only once the window holds only Bea's votes does the name switch.
++        t = self.feed(1, [near(B, 0.8)] * VOTE_WINDOW, t + 1.0)
++        self.assertEqual(self.m.labels([1], t), {1: "pb"})
++
++    def test_a_shown_name_is_dropped_when_the_face_keeps_not_matching(self):
++        t = self.feed(1, [near(A, 0.7)] * VOTES_NEEDED)
++        self.assertEqual(self.m.labels([1], t), {1: "pa"})
++        t = self.feed(1, [OTHER] * VOTE_WINDOW, t + 0.5)
++        self.assertGreaterEqual(VOTE_WINDOW, DROP_AFTER_MISMATCHES)
++        self.assertEqual(self.m.labels([1], t), {1: None})
++
++    def test_deleting_a_profile_clears_its_name_at_once(self):
++        t = self.feed(1, [near(A, 0.7)] * VOTES_NEEDED)
++        self.assertEqual(self.m.labels([1], t), {1: "pa"})
++        self.m.set_profiles(PROFILES[1:])
++        self.assertEqual(self.m.labels([1], t), {1: None})
++
++    def test_tracks_that_left_are_forgotten(self):
++        self.feed(1, [near(A, 0.7)] * VOTES_NEEDED)
++        self.m.labels([2], 1.0)
++        self.assertNotIn(1, self.m.tracks)
++
++
++class LinkFacesTest(unittest.TestCase):
++    @staticmethod
++    def joints(nose):
++        j = np.full((17, 2), np.nan, dtype=np.float32)
++        j[0] = nose
++        return j
++
++    def test_face_goes_to_the_person_whose_nose_it_holds(self):
++        faces = np.array([[120, 40, 40, 50] + [0] * 10 + [0.95]], dtype=np.float32)
++        people = [(1, (100, 20, 180, 300), self.joints((140, 65))), (2, (300, 20, 380, 300), self.joints((340, 65)))]
++        self.assertEqual(assign_faces(faces, people), {1: 0})
++
++    def test_face_without_the_persons_nose_is_not_theirs(self):
++        faces = np.array([[120, 40, 40, 50] + [0] * 10 + [0.95]], dtype=np.float32)
++        people = [(1, (100, 20, 180, 300), self.joints((150, 250)))]  # nose far below the face
++        self.assertEqual(assign_faces(faces, people), {})
++
++    def test_face_fitting_two_overlapping_people_is_skipped(self):
++        faces = np.array([[120, 40, 40, 50] + [0] * 10 + [0.95]], dtype=np.float32)
++        people = [(1, (100, 20, 180, 300), None), (2, (110, 10, 200, 320), None)]
++        self.assertEqual(assign_faces(faces, people), {})
++
++
++class StoreTest(unittest.TestCase):
++    def setUp(self):
++        self.tmp = TemporaryDirectory()
++        self.addCleanup(self.tmp.cleanup)
++        self.dir = Path(self.tmp.name) / "identity"
++
++    def test_lifecycle_add_rename_disable_delete_and_delete_all(self):
++        store = ProfileStore(self.dir)
++        a = store.add("Alex", [A, near(A, 0.9)])
++        store.add("Bea", [B])
++        self.assertTrue(store.path.is_file())
++        reloaded = ProfileStore(self.dir)
++        self.assertEqual([p.display_label for p in reloaded.profiles], ["Alex", "Bea"])
++        self.assertEqual(reloaded.profiles[0].embeddings.shape, (2, 128))
++        store.rename(a.profile_id, "Alex P")
++        store.set_enabled(a.profile_id, False)
++        self.assertEqual([label for _pid, label, _e in store.snapshot()], ["Bea"])
++        store.delete(a.profile_id)
++        self.assertEqual([p.display_label for p in ProfileStore(self.dir).profiles], ["Bea"])
++        store.delete_all()
++        self.assertFalse(self.dir.exists(), "delete all must remove descriptors and metadata")
++        self.assertEqual(ProfileStore(self.dir).profiles, [])
++
++    def test_deleting_the_last_profile_removes_the_folder(self):
++        store = ProfileStore(self.dir)
++        p = store.add("Alex", [A])
++        store.delete(p.profile_id)
++        self.assertFalse(self.dir.exists())
++
++    def test_limits_and_validation(self):
++        store = ProfileStore(self.dir)
++        for name, v in zip(("A1", "B1", "C1"), (A, B, C)):
++            store.add(name, [v])
++        with self.assertRaises(ValueError):
++            store.add("D1", [OTHER])  # at most three
++        self.assertEqual(len(store.profiles), MAX_PROFILES)
++        other = ProfileStore(Path(self.tmp.name) / "x")
++        other.add("Alex", [A])
++        with self.assertRaises(ValueError):
++            other.add("alex", [B])  # names are unique, ignoring case
++        self.assertIsNone(clean_label("")[0])
++        self.assertIsNone(clean_label("नाव")[0])  # the video font is ASCII only
++        self.assertIsNone(clean_label("x" * 40)[0])
++        self.assertEqual(clean_label("  Participant   A ")[0], "Participant A")
++        with self.assertRaises(ValueError):
++            ProfileStore(Path(self.tmp.name) / "y").add("Alex", [])
++
++    def test_file_holds_descriptors_and_metadata_only(self):
++        ProfileStore(self.dir).add("Alex", [A])
++        data = json.loads((self.dir / "profiles.json").read_text(encoding="utf-8"))
++        profile = data["profiles"][0]
++        self.assertEqual(set(profile), {"profile_id", "display_label", "created_at", "consent_at",
++                                        "model_id", "enabled", "embeddings"})
++        self.assertTrue(re.fullmatch(r"[0-9a-f]{16}", profile["profile_id"]))
++        self.assertEqual([p.name for p in self.dir.iterdir()], ["profiles.json"])  # no photos, no temp file
++
++    def test_descriptors_from_another_model_are_not_used(self):
++        store = ProfileStore(self.dir)
++        store.add("Alex", [A])
++        data = json.loads(store.path.read_text(encoding="utf-8"))
++        data["profiles"][0]["model_id"] = "some-other-model"
++        store.path.write_text(json.dumps(data), encoding="utf-8")
++        reloaded = ProfileStore(self.dir)
++        self.assertFalse(reloaded.profiles[0].compatible)
++        self.assertEqual(reloaded.snapshot(), ())
++
++    def test_a_damaged_file_is_reported_not_fatal(self):
++        self.dir.mkdir(parents=True)
++        (self.dir / "profiles.json").write_text("{not json", encoding="utf-8")
++        store = ProfileStore(self.dir)
++        self.assertEqual(store.profiles, [])
++        self.assertTrue(store.error)
++
++
++class _FakeEnrolModels:
++    def __init__(self, faces, vector=A):
++        self.faces, self.vector = faces, vector
++
++    def detect(self, image):
++        return np.array(self.faces, dtype=np.float32).reshape(-1, 15)
++
++    def embed(self, image, row):
++        return self.vector
++
++
++def face(w, score=0.95, x=10):
++    return [x, 10, w, w * 1.2] + [0] * 10 + [score]
++
++
++class EnrolmentTest(unittest.TestCase):
++    image = np.zeros((400, 400, 3), np.uint8)
++
++    def test_guidance_for_unusable_photos(self):
++        for faces, words in (([], "No face"), ([face(120), face(110, x=200)], "More than one face"),
++                             ([face(40)], "too small"), ([face(120, score=0.7)], "unclear")):
++            with self.subTest(words=words):
++                descriptor, reason = enrolment_descriptor(_FakeEnrolModels(faces), self.image)
++                self.assertIsNone(descriptor)
++                self.assertIn(words, reason)
++        self.assertIn("Could not open", enrolment_descriptor(_FakeEnrolModels([]), None)[1])
++
++    def test_a_good_photo_gives_a_descriptor(self):
++        descriptor, reason = enrolment_descriptor(_FakeEnrolModels([face(120), face(20, x=300)]), self.image)
++        self.assertEqual(reason, "")
++        self.assertEqual(descriptor.shape, (128,))
++
++
++class _Track:
++    def __init__(self, tid, box, nose):
++        self.id, self.box, self.misses = tid, box, 0
++        self.joints = np.full((17, 2), np.nan, dtype=np.float32)
++        self.joints[0] = nose
++
++
++class _FakeLiveModels:
++    """One face per track (at its nose); each face embeds to that track's vector."""
++    def __init__(self, tracks, vectors):
++        self.tracks, self.vectors, self.detects = tracks, vectors, 0
++
++    def detect(self, image):
++        self.detects += 1
++        rows = [[tr.joints[0][0] - 30, tr.joints[0][1] - 30, 60, 70] + [0] * 10 + [0.95] for tr in self.tracks]
++        return np.array(rows, dtype=np.float32).reshape(-1, 15)
++
++    def embed(self, image, row):
++        for tr in self.tracks:
++            if abs(row[0] + 30 - tr.joints[0][0]) < 1:
++                return self.vectors[tr.id]
++        return OTHER
++
++
++class EngineTest(unittest.TestCase):
++    frame = np.zeros((480, 640, 3), np.uint8)
++
++    def setUp(self):
++        self.tracks = [_Track(1, (100, 40, 220, 460), (160, 90)), _Track(2, (380, 40, 500, 460), (440, 90))]
++        self.models = _FakeLiveModels(self.tracks, {1: near(A, 0.75), 2: OTHER})
++
++    def run_engine(self, control, seconds=3.0, factory=None, fps=15):
++        engine = IdentityEngine(control, factory or (lambda: self.models))
++        results = []
++        for i in range(int(seconds * fps)):
++            result = engine.process(self.frame, self.tracks, i / fps)
++            if result is not None:
++                results.append(result)
++        return engine, results
++
++    def test_names_an_enrolled_person_and_leaves_others_unknown(self):
++        engine, results = self.run_engine(IdentityControl(True, PROFILES))
++        self.assertEqual(engine.labels, {1: "Alex", 2: "Unknown"})
++        self.assertEqual(results[-1].labels, {1: "Alex", 2: "Unknown"})
++        self.assertEqual(results[-1].status["state"], "ready")
++        self.assertLessEqual(self.models.detects, int(3.0 / IDENTITY_INTERVAL_S) + 1)  # not every frame
++
++    def test_off_means_no_models_loaded_and_no_labels(self):
++        calls = []
++        engine, results = self.run_engine(IdentityControl(False, PROFILES), factory=lambda: calls.append(1))
++        self.assertEqual(calls, [])
++        self.assertEqual(engine.labels, {})
++        self.assertEqual(results[0].status["state"], "off")
++
++    def test_missing_models_and_errors_turn_identity_off_without_raising(self):
++        def missing():
++            raise FileNotFoundError("Missing in models/: x.onnx")
++        engine, results = self.run_engine(IdentityControl(True, PROFILES), factory=missing)
++        self.assertEqual((engine.state, engine.labels), ("missing", {}))
++
++        class Broken(_FakeLiveModels):
++            def detect(self, image):
++                raise RuntimeError("bad model")
++        engine, _ = self.run_engine(IdentityControl(True, PROFILES), factory=lambda: Broken(self.tracks, {}))
++        self.assertEqual((engine.state, engine.labels), ("error", {}))
++        self.assertIn("bad model", engine.detail)
++
++    def test_switching_off_mid_session_clears_names(self):
++        control = IdentityControl(True, PROFILES)
++        engine, _ = self.run_engine(control)
++        self.assertEqual(engine.labels[1], "Alex")
++        control.set_enabled(False)
++        engine.process(self.frame, self.tracks, 10.0)
++        self.assertEqual(engine.labels, {})
++
++    def test_labels_are_drawn_on_a_copy_only(self):
++        original = self.frame.copy()
++        display = self.frame.copy()
++        draw_identity_labels(display, self.tracks, {1: "Alex", 2: "Unknown"})
++        self.assertTrue(np.array_equal(self.frame, original))
++        self.assertFalse(np.array_equal(display, original))
++
++
++def _fall_frames():
++    """A person standing, then lying (fallen) for long enough to be confirmed and watched."""
++    stand = [(200, 80, 280, 400)] * 10
++    lie = [(120, 330, 440, 410)] * 40
++    return [(b, False) for b in stand] + [(b, True) for b in lie]
++
++
++class FallIndependenceTest(unittest.TestCase):
++    def run_tracker(self, with_identity: bool):
++        tracker = PersonTracker()
++        engine = IdentityEngine(IdentityControl(True, PROFILES),
++                                lambda: _FakeLiveModels([], {})) if with_identity else None
++        frame = np.zeros((480, 640, 3), np.uint8)
++        trace = []
++        for i, (box, fallen) in enumerate(_fall_frames()):
++            t = 100.0 + i / 15
++            state = "fallen" if fallen else "standing"
++            tracker.update([box], [fallen], None, [state], t)
++            if engine is not None:
++                engine.process(frame, tracker.tracks, t)
++            trace.append((tracker.confirmed_ids(), [(tr.id, tr.streak) for tr in tracker.tracks],
++                          repr(sorted(tracker.aftermath().items()))))
++        return trace
++
++    def test_identity_never_changes_fall_confirmation_or_analysis(self):
++        with_id, without = self.run_tracker(True), self.run_tracker(False)
++        self.assertEqual(with_id, without)
++        self.assertTrue(with_id[-1][0], "the synthetic fall should be confirmed")
++
++    def test_camera_thread_records_and_analyses_before_identity(self):
++        source = (ROOT / "app_modules" / "camerathread.py").read_text(encoding="utf-8")
++        feed, process, convert = (source.index("self.recorder.feed(frame"), source.index("engine.process("),
++                                  source.index("cv2.cvtColor(display"))
++        self.assertLess(source.index("annotate(frame, result, tracker"), process)
++        self.assertLess(feed, process, "the recorder must get the frame before any name is drawn")
++        self.assertLess(process, convert)
++        self.assertIn("display = frame.copy()", source)
++
++    def test_identity_is_not_used_by_the_log_alerts_or_video(self):
++        for name in ("falllog.py", "caregivers.py", "notifypolicy.py", "recorder.py", "fallanalysis.py",
++                     "tracking.py", "common.py"):
++            text = (ROOT / "app_modules" / name).read_text(encoding="utf-8")
++            self.assertNotIn("identity", text.lower(), f"{name} must not depend on demo identities")
++
++
++class IdentitySignalTest(unittest.TestCase):
++    def test_labels_survive_a_queued_signal(self):
++        from PySide6.QtCore import QObject, Qt, QTimer, Slot
++        from PySide6.QtWidgets import QApplication
++        from app_modules.camerathread import CameraThread
++
++        class Receiver(QObject):
++            got = None
++
++            @Slot(object)
++            def take(self, value):
++                Receiver.got = value
++
++        app = QApplication.instance() or QApplication(["vertebrate-tests", "-platform", "offscreen"])
++        worker, receiver = CameraThread(), Receiver()
++        worker.identity_ready.connect(receiver.take, Qt.ConnectionType.QueuedConnection)
++        worker.identity_ready.emit(identity.IdentityResult({3: "Alex", 4: "Unknown"}, {"state": "ready"}))
++        QTimer.singleShot(150, app.quit)
++        app.exec()
++        self.assertEqual(Receiver.got.labels, {3: "Alex", 4: "Unknown"})
++
++
++if __name__ == "__main__":
++    unittest.main()
+diff --git a/tests/test_identity_ui.py b/tests/test_identity_ui.py
+new file mode 100644
+index 0000000..b7015c7
+--- /dev/null
++++ b/tests/test_identity_ui.py
+@@ -0,0 +1,162 @@
++"""Offscreen checks for the demo identity card, header chip, profile dialog and
++Cases names (real PySide6; fake face models; isolated settings and storage)."""
++from pathlib import Path
++from tempfile import TemporaryDirectory
++from types import SimpleNamespace
++import unittest
++from unittest.mock import Mock, patch
++
++import numpy as np
++from PySide6.QtCore import QObject, QSettings, Signal
++from PySide6.QtWidgets import QApplication, QDialogButtonBox
++
++from app_modules.casepanel import CasePanel
++from app_modules.common import apply_dark_theme
++from app_modules.caregivers import load_caregiver_config
++from app_modules.identity import IdentityResult, ProfileStore
++from app_modules.identitydialog import AddProfileDialog, IdentityDialog
++from app_modules.mainwindow import MainWindow
++
++
++def setUpModule():
++    global application
++    application = QApplication.instance() or QApplication(["vertebrate-tests", "-platform", "offscreen"])
++    apply_dark_theme(application)
++
++
++def unit(seed):
++    v = np.random.default_rng(seed).normal(size=128).astype(np.float32)
++    return v / np.linalg.norm(v)
++
++
++class _Models:
++    """Every photo holds one large, clear face; descriptors differ per call."""
++    def __init__(self):
++        self.calls = 0
++
++    def detect(self, image):
++        return np.array([[10, 10, 150, 180] + [0] * 10 + [0.97]], dtype=np.float32)
++
++    def embed(self, image, row):
++        self.calls += 1
++        return unit(self.calls)
++
++
++class _Notifier(QObject):
++    result = Signal(str, bool, str)
++
++    def __init__(self, settings):
++        super().__init__()
++        self.settings = settings
++        self.config = load_caregiver_config(settings)
++        self.active = False
++        self.send = Mock(return_value=True)
++        self.flush = Mock()
++
++
++class _Worker(QObject):
++    identity_ready = Signal(object)
++
++
++class IdentityUiTest(unittest.TestCase):
++    def setUp(self):
++        temp = TemporaryDirectory()
++        self.addCleanup(temp.cleanup)
++        directory = Path(temp.name)
++        self.identity_dir = directory / "identity"
++        self.settings = QSettings(str(directory / "ui.ini"), QSettings.Format.IniFormat)
++        self.enterContext(patch("app_modules.mainwindow.QSettings", return_value=self.settings))
++        self.enterContext(patch("app_modules.motion.QSettings", return_value=self.settings))
++        self.enterContext(patch("app_modules.falllog.FALL_LOG_DIR", directory))
++        self.enterContext(patch("app_modules.caregivers.FIXED_WEBHOOK_FILE", directory / "no-webhook.txt"))
++        self.enterContext(patch("app_modules.identity.IDENTITY_DIR", self.identity_dir))
++        self.enterContext(patch("app_modules.identitydialog.read_image",
++                                return_value=np.zeros((300, 300, 3), np.uint8)))
++        alarm = SimpleNamespace(ringing=False, start=Mock(), stop=Mock())
++        self.enterContext(patch("app_modules.mainwindow.AlarmSound", return_value=alarm))
++        self.enterContext(patch("app_modules.mainwindow.DiscordNotifier",
++                                side_effect=lambda settings, parent: _Notifier(settings)))
++        self.window = MainWindow()
++        self.addCleanup(self.window.close)
++
++    def test_card_and_chip_follow_the_switch_and_it_is_remembered(self):
++        window = self.window
++        self.assertFalse(window.identity_toggle.isChecked())
++        self.assertTrue(window.identity_chip.isHidden())
++        self.assertIn("off", window.identity_card.summary.text())
++        window.identity_toggle.setChecked(True)
++        self.assertFalse(window.identity_chip.isHidden())
++        self.assertTrue(window.identity_control.snapshot()[0])
++        self.assertIn(str(self.settings.value("identity/enabled")).lower(), ("true", "1"))
++        window.identity_toggle.setChecked(False)
++        self.assertFalse(window.identity_control.snapshot()[0])
++        self.assertTrue(window.identity_chip.isHidden())
++
++    def test_enrol_with_consent_then_delete(self):
++        store = self.window.identity_store
++        dialog = AddProfileDialog(store, _Models)
++        save = dialog.buttons.button(QDialogButtonBox.StandardButton.Save)
++        dialog.name_edit.setText("Participant A")
++        dialog.add_photos(["a.jpg", "b.jpg", "c.jpg"])
++        self.assertEqual(len(dialog.descriptors), 3)
++        self.assertFalse(save.isEnabled(), "saving needs the participant's consent")
++        dialog.consent.setChecked(True)
++        self.assertTrue(save.isEnabled())
++        dialog.accept()
++        self.assertEqual([p.display_label for p in store.profiles], ["Participant A"])
++        self.assertTrue((self.identity_dir / "profiles.json").is_file())
++        self.assertEqual([p.name for p in self.identity_dir.iterdir()], ["profiles.json"])  # no photos copied
++
++        manager = IdentityDialog(store, _Models)
++        changed = Mock()
++        manager.profiles_changed.connect(changed)
++        manager.profiles_changed.connect(self.window._identity_profiles_changed)
++        self.assertEqual(manager.list.count(), 1)
++        self.assertEqual(len(self.window.identity_control.snapshot()[1]), 0)  # not pushed yet
++        manager.profiles_changed.emit()
++        self.assertEqual(len(self.window.identity_control.snapshot()[1]), 1)
++        manager.list.setCurrentRow(0)
++        with patch.object(IdentityDialog, "_confirm", return_value=True):
++            manager.delete_all()
++        self.assertFalse(self.identity_dir.exists())
++        self.assertEqual(self.window.identity_control.snapshot()[1], ())
++        self.assertTrue(changed.called)
++
++    def test_a_photo_too_like_another_profile_is_refused(self):
++        store = ProfileStore(self.identity_dir)
++        models = _Models()
++        store.add("Alex", [unit(1)])
++        dialog = AddProfileDialog(store, lambda: models)
++        dialog.add_photos(["same-person.jpg"])  # the fake embeds unit(1) first: Alex again
++        self.assertEqual(dialog.descriptors, [])
++        self.assertIn("too similar to Alex", dialog.results.item(0).text())
++
++    def test_labels_from_the_camera_reach_the_cases_list_only_when_on(self):
++        window = self.window
++        worker = _Worker()
++        window.worker = worker
++        worker.identity_ready.connect(window.show_identity)
++        window.identity_toggle.setChecked(True)
++        worker.identity_ready.emit(IdentityResult({2: "Alex"}, {"enabled": True, "state": "ready", "ms": 12.0,
++                                                                "backend": "fake", "profiles": 1}))
++        self.assertEqual(window._identity_labels, {2: "Alex"})
++        self.assertIn("12 ms", window.diagnostics.identity.text())
++        window.identity_toggle.setChecked(False)
++        self.assertEqual(window._identity_labels, {})
++        window.worker = None
++
++    def test_case_rows_show_a_matched_name_but_not_unknown(self):
++        panel = CasePanel()
++        report = {"priority": "urgent", "status": "watching", "down_s": 4, "still_s": 2, "longest_still_s": 2}
++        current = {"people": {2, 3}}
++        panel.update_cases(state="fall", reports={2: report, 3: dict(report)}, current=current, priority="urgent",
++                           last_finished=None, streak=0, leader_id=0, names={2: "Alex", 3: "Unknown"})
++        self.assertEqual(panel._rows[2].name.text(), "· Alex")
++        self.assertTrue(panel._rows[3].name.isHidden())
++        panel.update_cases(state="fall", reports={2: report}, current=current, priority="urgent",
++                           last_finished=None, streak=0, leader_id=0)
++        self.assertTrue(panel._rows[2].name.isHidden())
++
++
++if __name__ == "__main__":
++    unittest.main()
+-- 
+2.43.0
+
