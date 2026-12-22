@@ -20,12 +20,14 @@ import secrets
 import shutil
 import threading
 import time
-from collections import Counter, deque
+from collections import deque
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
 import numpy as np
+
+from .fallanalysis import torso_upright
 
 APP_DIR = Path(__file__).resolve().parent.parent
 IDENTITY_DIR = APP_DIR / "runtime" / "identity"   # Git-ignored with runtime/
@@ -48,12 +50,17 @@ LIVE_SCORE_MIN = 0.85     # face detector confidence for a live face
 LIVE_FACE_MIN_PX = 40     # face width in the live view (smaller faces are not judged)
 MATCH_MIN = 0.45          # cosine similarity of the best profile (OpenCV's own LFW cut-off is 0.363)
 MATCH_MARGIN = 0.08       # ...and at least this much above the next-best profile
+STRANGER_MAX = 0.28       # a usable face this unlike EVERY profile is a stranger (between: abstain)
 SIMILAR_PROFILE = 0.40    # an enrolment photo this close to ANOTHER profile is refused
-VOTE_WINDOW = 6           # recent face observations kept per track
-VOTES_NEEDED = 3          # agreeing observations before a label is shown (or switched)
-VOTE_MAX_AGE_S = 6.0      # older observations are forgotten
-DROP_AFTER_MISMATCHES = 4 # a shown label goes back to Unknown after this many recent
-                          # observations of the face that do not support it
+VOTE_WINDOW = 6           # recent match scores kept per track (for one-profile-one-person ties)
+VOTES_NEEDED = 3          # agreeing MATCH observations in a row before a label is shown (or switched)
+VOTE_MAX_AGE_S = 6.0      # ...all within this many seconds
+STRANGER_DROP = 3         # STRANGER observations since the label's last MATCH that withdraw it
+CONFIRMED_FRESH_S = 4.0   # a name with a MATCH this recent is "Confirmed", older is "Carried"
+LIVE_SHARPNESS_MIN = 40.0 # variance of the Laplacian of the grey face crop; below = blurred (provisional)
+TURN_EYE_MARGIN = 0.15    # the nose must lie this share of the eye distance inside both eyes
+TILT_MAX_DEG = 30.0       # eye line steeper than this = tilted head
+OVERLAP_INVALIDATE_IOU = 0.45  # two upright people this overlapped may swap tracker IDs: names reset
 IDENTITY_INTERVAL_S = 0.5 # faces are looked for at most this often (camera thread)
 DETECT_MAX_WIDTH = 960    # the frame is shrunk to this width for face detection
 EMIT_EVERY_S = 1.0        # the window gets the labels at least this often when they do not change
@@ -312,27 +319,83 @@ def similarities(embedding, profiles: tuple) -> list[tuple[float, str]]:
     return sorted(scores, reverse=True)
 
 
-def decide(scores: list[tuple[float, str]]) -> tuple[str | None, float]:
-    """One observation's vote: a profile only above MATCH_MIN AND MATCH_MARGIN
-    ahead of the next-best profile; otherwise None (Unknown)."""
+MATCH, STRANGER, ABSTAIN = "match", "stranger", "abstain"
+
+
+def classify(scores: list[tuple[float, str]]) -> tuple[str, str | None, float]:
+    """One usable face: MATCH (a profile above MATCH_MIN and MATCH_MARGIN ahead
+    of the next-best), STRANGER (below STRANGER_MAX for every profile) or
+    ABSTAIN (anything in between: changes nothing)."""
     if not scores:
-        return None, 0.0
+        return ABSTAIN, None, 0.0
     best, pid = scores[0]
     second = scores[1][0] if len(scores) > 1 else -1.0
     if best >= MATCH_MIN and best - second >= MATCH_MARGIN:
-        return pid, best
-    return None, best
+        return MATCH, pid, best
+    if best < STRANGER_MAX:
+        return STRANGER, None, best
+    return ABSTAIN, None, best
+
+
+def decide(scores: list[tuple[float, str]]) -> tuple[str | None, float]:
+    """The profile an observation matches, or None; see classify()."""
+    kind, pid, best = classify(scores)
+    return (pid if kind == MATCH else None), best
+
+
+def face_quality(frame, face_row) -> tuple[bool, str]:
+    """(True, "") when a live face is good enough to judge: detector score,
+    width, nose between the eyes (not turned), eye line level (not tilted) and a
+    sharp crop. All-zero landmarks (test fakes) skip the turn and tilt checks."""
+    import cv2
+    x, y, w, h = (float(v) for v in face_row[:4])
+    if float(face_row[-1]) < LIVE_SCORE_MIN:
+        return False, "low detector score"
+    if w < LIVE_FACE_MIN_PX:
+        return False, "face too small"
+    marks = np.asarray(face_row[4:14], dtype=np.float32)
+    if np.any(marks):
+        (rx, ry), (lx, ly), (nx, _ny) = marks[0:2], marks[2:4], marks[4:6]
+        span = abs(lx - rx)
+        if span <= 0 or not (min(rx, lx) + TURN_EYE_MARGIN * span <= nx <= max(rx, lx) - TURN_EYE_MARGIN * span):
+            return False, "face turned"
+        dx, dy = (lx - rx, ly - ry) if lx >= rx else (rx - lx, ry - ly)
+        if abs(np.degrees(np.arctan2(dy, dx))) > TILT_MAX_DEG:
+            return False, "head tilted"
+    fh, fw = frame.shape[:2]
+    x0, y0, x1, y1 = max(0, int(x)), max(0, int(y)), min(fw, int(x + w)), min(fh, int(y + h))
+    if x1 - x0 < 8 or y1 - y0 < 8:
+        return False, "face outside the frame"
+    gray = cv2.cvtColor(frame[y0:y1, x0:x1], cv2.COLOR_BGR2GRAY)
+    if float(cv2.Laplacian(gray, cv2.CV_64F).var()) < LIVE_SHARPNESS_MIN:
+        return False, "blurred"
+    return True, ""
+
+
+def box_iou(a, b) -> float:
+    ix = max(0.0, min(a[2], b[2]) - max(a[0], b[0]))
+    iy = max(0.0, min(a[3], b[3]) - max(a[1], b[1]))
+    inter = ix * iy
+    union = (a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - inter
+    return inter / union if union > 0 else 0.0
 
 
 @dataclass
 class _TrackVotes:
-    votes: deque = field(default_factory=lambda: deque(maxlen=VOTE_WINDOW))  # (t, profile_id | None, score)
-    label: str | None = None   # profile_id currently shown
+    label: str | None = None          # profile_id currently shown
+    run_pid: str | None = None        # profile of the current run of agreeing MATCHes
+    run: list = field(default_factory=list)  # their (t, score)
+    strangers: int = 0                # STRANGER observations since the label's last MATCH
+    last_match_t: float | None = None # time of the label's last MATCH
+    scores: deque = field(default_factory=lambda: deque(maxlen=VOTE_WINDOW))  # the label's recent MATCH scores
 
 
 class IdentityMatcher:
-    """Turns per-observation votes into a cautious, track-level label.
-    Pure logic (no OpenCV): one instance per camera session, camera thread only."""
+    """Turns three-way face observations into a cautious, track-level label:
+    Unknown -> Confirmed (VOTES_NEEDED agreeing MATCHes) -> Carried (no MATCH
+    for CONFIRMED_FRESH_S) and back to Unknown only on STRANGER_DROP strangers,
+    a controlled switch, invalidation, or the profile going away. ABSTAIN never
+    changes anything. Pure logic (no OpenCV): camera thread only."""
 
     def __init__(self):
         self.profiles: tuple = ()
@@ -342,54 +405,74 @@ class IdentityMatcher:
     def set_profiles(self, profiles: tuple) -> None:
         self.profiles = tuple(profiles)
         known = {pid for pid, _l, _e in self.profiles}
-        for state in self.tracks.values():  # a deleted or disabled profile is dropped at once
+        for tid, state in self.tracks.items():  # a deleted or disabled profile is dropped at once
             if state.label not in known:
-                state.label = None
-            state.votes = deque(((t, v if v in known else None, s) for t, v, s in state.votes),
-                                maxlen=VOTE_WINDOW)
+                self.invalidate(tid)
+            elif state.run_pid not in known:
+                state.run_pid, state.run = None, []
 
-    def observe(self, track_id: int, t: float, embedding) -> tuple[str | None, float]:
-        vote = decide(similarities(embedding, self.profiles))
-        self.tracks.setdefault(track_id, _TrackVotes()).votes.append((t, vote[0], vote[1]))
-        return vote
+    def invalidate(self, track_id: int) -> None:
+        """Back to Unknown until fresh faces confirm the person again."""
+        if track_id in self.tracks:
+            self.tracks[track_id] = _TrackVotes()
+
+    def observe(self, track_id: int, t: float, embedding) -> tuple[str, str | None, float]:
+        """One face of this track; None = no usable face (ABSTAIN)."""
+        state = self.tracks.setdefault(track_id, _TrackVotes())
+        if embedding is None:
+            return ABSTAIN, None, 0.0
+        kind, pid, score = classify(similarities(embedding, self.profiles))
+        if kind == MATCH and pid == state.label:
+            state.last_match_t, state.strangers = t, 0
+            state.scores.append(score)
+            state.run_pid, state.run = None, []
+        elif kind == MATCH:
+            if pid != state.run_pid:
+                state.run_pid, state.run = pid, []
+            state.run = [(rt, sc) for rt, sc in state.run if t - rt <= VOTE_MAX_AGE_S] + [(t, score)]
+            if len(state.run) >= VOTES_NEEDED:  # a first name, or a controlled switch
+                state.label, state.last_match_t, state.strangers = pid, t, 0
+                state.scores = deque((sc for _rt, sc in state.run), maxlen=VOTE_WINDOW)
+                state.run_pid, state.run = None, []
+        elif kind == STRANGER:
+            state.run_pid, state.run = None, []
+            if state.label is not None:
+                state.strangers += 1
+                if state.strangers >= STRANGER_DROP:
+                    self.invalidate(track_id)
+        return kind, pid, score
 
     def labels(self, active_ids, t: float) -> dict[int, str | None]:
-        """{track id: profile_id or None} for the active tracks; forgets the others."""
+        """{track id: profile_id or None} for every track the tracker still
+        holds (seen or missed); forgets the tracks it dropped."""
         active = set(active_ids)
         for tid in list(self.tracks):
             if tid not in active:
                 del self.tracks[tid]
-        proposals: dict[int, tuple[str | None, float]] = {}
-        for tid, state in self.tracks.items():
-            recent = [(v, s) for vt, v, s in state.votes if t - vt <= VOTE_MAX_AGE_S]
-            counts = Counter(v for v, _s in recent if v is not None)
-            leader, count = counts.most_common(1)[0] if counts else (None, 0)
-            others = sum(c for p, c in counts.items() if p != leader)
-            label = state.label
-            if leader is not None and count >= VOTES_NEEDED and others == 0 and leader != label:
-                label = leader            # a first label, or a controlled switch
-            if label is not None:
-                against = sum(1 for v, _s in recent if v != label)
-                if against >= DROP_AFTER_MISMATCHES and counts.get(label, 0) == 0:
-                    label = None          # the face is seen and keeps not matching
-            mean = float(np.mean([s for v, s in recent if v == label])) if label and counts.get(label) else 0.0
-            proposals[tid] = (label, mean)
         # One profile names at most one person at a time: the stronger evidence keeps it.
         by_profile: dict[str, list[int]] = {}
-        for tid, (label, _mean) in proposals.items():
-            if label is not None:
-                by_profile.setdefault(label, []).append(tid)
-        result = {tid: label for tid, (label, _m) in proposals.items()}
-        for label, tids in by_profile.items():
+        for tid, state in self.tracks.items():
+            if state.label is not None:
+                by_profile.setdefault(state.label, []).append(tid)
+        for tids in by_profile.values():
             if len(tids) > 1:
                 self.conflicts += 1
-                keep = max(tids, key=lambda tid: (proposals[tid][1], -tid))
+                keep = max(tids, key=lambda tid: (float(np.mean(self.tracks[tid].scores or [0.0])), -tid))
                 for tid in tids:
                     if tid != keep:
-                        result[tid] = None
-        for tid, label in result.items():
-            self.tracks[tid].label = label
-        return {tid: result.get(tid) for tid in active}
+                        self.invalidate(tid)
+        return {tid: (self.tracks[tid].label if tid in self.tracks else None) for tid in active}
+
+    def state_of(self, track_id: int, t: float) -> str:
+        state = self.tracks.get(track_id)
+        if state is None or state.label is None:
+            return "Unknown"
+        return "Confirmed" if t - state.last_match_t <= CONFIRMED_FRESH_S else "Carried"
+
+    def evidence_age(self, track_id: int, t: float) -> float | None:
+        """Seconds since the shown name's last MATCH; None without a name."""
+        state = self.tracks.get(track_id)
+        return None if state is None or state.label is None else t - state.last_match_t
 
 
 # -- linking faces to tracked people ------------------------------------------
@@ -428,8 +511,10 @@ def assign_faces(faces: np.ndarray, people: list[tuple[int, tuple, np.ndarray | 
 
 @dataclass
 class IdentityResult:
-    labels: dict           # {track id: display label or "Unknown"} for people in view
+    labels: dict           # {track id: display label or "Unknown"} for every held track
     status: dict           # {"enabled", "state", "backend", "ms", "profiles", "detail"}
+    states: dict = field(default_factory=dict)          # {track id: "Unknown" / "Confirmed" / "Carried"}
+    evidence_age_s: dict = field(default_factory=dict)  # {track id: seconds since the name's last MATCH}
 
 
 class IdentityEngine:
@@ -449,6 +534,9 @@ class IdentityEngine:
         self.state = "off"         # off / ready / missing / error
         self.detail = ""
         self.labels: dict[int, str] = {}
+        self.states: dict[int, str] = {}
+        self.evidence: dict[int, float] = {}
+        self._overlapping: set = set()  # pairs of upright track IDs overlapping now
 
     def _sync(self) -> tuple[bool, tuple]:
         enabled, profiles, version = self.control.snapshot()
@@ -464,8 +552,9 @@ class IdentityEngine:
         hear about it (labels or status changed, or EMIT_EVERY_S passed)."""
         enabled, profiles = self._sync()
         visible = [tr for tr in tracks if getattr(tr, "misses", 0) == 0]
+        held = [tr.id for tr in tracks]  # names are held while the tracker holds the track (F1)
         if not enabled or not profiles:
-            self.labels = {}
+            self.labels, self.states, self.evidence = {}, {}, {}
             self.matcher.tracks.clear()
             if not enabled:
                 self.state, self.detail = "off", ""
@@ -478,21 +567,43 @@ class IdentityEngine:
                 self.state = "ready"
             except FileNotFoundError as exc:
                 self.state, self.detail, self.labels = "missing", str(exc), {}
+                self.states, self.evidence = {}, {}
             except Exception as exc:  # identity must never stop fall monitoring
                 self.state, self.detail, self.labels = "error", f"{type(exc).__name__}: {exc}", {}
+                self.states, self.evidence = {}, {}
                 self.models = None
         if enabled and profiles and self.state == "ready":
+            self._guard_overlaps(visible)
             names = {pid: label for pid, label, _e in profiles}
-            current = self.matcher.labels([tr.id for tr in visible], t)
-            self.labels = {tr.id: names.get(current.get(tr.id)) or "Unknown" for tr in visible}
+            current = self.matcher.labels(held, t)
+            self.labels = {tid: names.get(current.get(tid)) or "Unknown" for tid in held}
+            self.states = {tid: self.matcher.state_of(tid, t) for tid in held}
+            self.evidence = {tid: round(age, 1) for tid in held
+                             if (age := self.matcher.evidence_age(tid, t)) is not None}
         status = {"enabled": enabled, "state": self.state, "backend": FaceModels.backend,
                   "ms": round(self.ms, 1), "profiles": len(profiles), "detail": self.detail,
                   "conflicts": self.matcher.conflicts}
-        payload = (tuple(sorted(self.labels.items())), tuple(sorted((k, v) for k, v in status.items() if k != "ms")))
+        payload = (tuple(sorted(self.labels.items())), tuple(sorted(self.states.items())),
+                   tuple(sorted((k, v) for k, v in status.items() if k != "ms")))
         if payload != self._last_payload or t - self._last_emit >= EMIT_EVERY_S:
             self._last_payload, self._last_emit = payload, t
-            return IdentityResult(dict(self.labels), status)
+            return IdentityResult(dict(self.labels), status, dict(self.states), dict(self.evidence))
         return None
+
+    def _guard_overlaps(self, visible) -> None:
+        """When two visible upright people start to overlap heavily the tracker
+        may swap their IDs: both names go back to Unknown until fresh faces
+        confirm them (never a wrong name)."""
+        upright = [tr for tr in visible if torso_upright(getattr(tr, "joints", None))]
+        now = set()
+        for i, a in enumerate(upright):
+            for b in upright[i + 1:]:
+                if box_iou(a.box, b.box) >= OVERLAP_INVALIDATE_IOU:
+                    now.add(frozenset((a.id, b.id)))
+        for pair in now - self._overlapping:
+            for tid in pair:
+                self.matcher.invalidate(tid)
+        self._overlapping = now
 
     def _run(self, frame, visible, t: float) -> None:
         import cv2
@@ -506,10 +617,10 @@ class IdentityEngine:
         if len(faces):
             faces = faces.copy()
             faces[:, :14] /= scale  # back to full-frame pixels
-            faces = faces[(faces[:, -1] >= LIVE_SCORE_MIN) & (faces[:, 2] >= LIVE_FACE_MIN_PX)]
         people = [(tr.id, tr.box, getattr(tr, "joints", None)) for tr in visible]
         for tid, fi in assign_faces(faces, people).items():
-            self.matcher.observe(tid, t, self.models.embed(frame, faces[fi]))
+            usable, _why = face_quality(frame, faces[fi])  # poor views ABSTAIN: no descriptor, no change
+            self.matcher.observe(tid, t, self.models.embed(frame, faces[fi]) if usable else None)
         took = (time.perf_counter() - start) * 1000.0
         self.ms = took if self.ms == 0 else self.ms + 0.3 * (took - self.ms)
 

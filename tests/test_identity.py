@@ -21,7 +21,7 @@ sys.path.insert(0, str(ROOT))
 
 from app_modules import identity  # noqa: E402
 from app_modules.identity import (  # noqa: E402
-    DROP_AFTER_MISMATCHES, IDENTITY_INTERVAL_S, MATCH_MIN, MAX_PROFILES, VOTES_NEEDED, VOTE_WINDOW,
+    IDENTITY_INTERVAL_S, STRANGER_DROP, MATCH_MIN, MAX_PROFILES, VOTES_NEEDED, VOTE_WINDOW,
     IdentityControl, IdentityEngine, IdentityMatcher, ProfileStore, assign_faces, clean_label, decide,
     draw_identity_labels, enrolment_descriptor, similarities,
 )
@@ -103,7 +103,7 @@ class MatcherTest(unittest.TestCase):
         t = self.feed(1, [near(A, 0.7)] * VOTES_NEEDED)
         self.assertEqual(self.m.labels([1], t), {1: "pa"})
         t = self.feed(1, [OTHER] * VOTE_WINDOW, t + 0.5)
-        self.assertGreaterEqual(VOTE_WINDOW, DROP_AFTER_MISMATCHES)
+        self.assertGreaterEqual(VOTE_WINDOW, STRANGER_DROP)
         self.assertEqual(self.m.labels([1], t), {1: None})
 
     def test_deleting_a_profile_clears_its_name_at_once(self):
@@ -273,7 +273,7 @@ class _FakeLiveModels:
 
 
 class EngineTest(unittest.TestCase):
-    frame = np.zeros((480, 640, 3), np.uint8)
+    frame = np.random.default_rng(3).integers(0, 255, (480, 640, 3), dtype=np.uint8)  # sharp enough to pass the gate
 
     def setUp(self):
         self.tracks = [_Track(1, (100, 40, 220, 460), (160, 90)), _Track(2, (380, 40, 500, 460), (440, 90))]
@@ -329,6 +329,163 @@ class EngineTest(unittest.TestCase):
         draw_identity_labels(display, self.tracks, {1: "Alex", 2: "Unknown"})
         self.assertTrue(np.array_equal(self.frame, original))
         self.assertFalse(np.array_equal(display, original))
+
+
+# -- Phase 2: hold through misses (F1), three-way observations (F2), new IDs (F3) --
+
+def _upright_joints(cx, top):
+    """Nose, eyes, shoulders and hips of a standing person (torso_upright is True)."""
+    j = np.full((17, 2), np.nan, dtype=np.float32)
+    j[0], j[1], j[2] = (cx, top + 50), (cx - 12, top + 40), (cx + 12, top + 40)
+    j[5], j[6] = (cx - 40, top + 110), (cx + 40, top + 110)
+    j[11], j[12] = (cx - 30, top + 250), (cx + 30, top + 250)
+    return j
+
+
+class _UprightTrack(_Track):
+    def __init__(self, tid, box, cx, top):
+        super().__init__(tid, box, (cx, top + 50))
+        self.joints = _upright_joints(cx, top)
+
+
+class Phase2MatcherTest(unittest.TestCase):
+    def setUp(self):
+        self.m = IdentityMatcher()
+        self.m.set_profiles(PROFILES)
+
+    def name_alex(self, tid=1):
+        for i in range(VOTES_NEEDED):
+            self.m.observe(tid, i * 0.5, near(A, 0.7))
+        t = (VOTES_NEEDED - 1) * 0.5
+        self.assertEqual(self.m.labels([tid], t), {tid: "pa"})
+        return t
+
+    def test_classify_is_three_way(self):
+        self.assertEqual(identity.classify(similarities(near(A, 0.7), PROFILES))[:2], (identity.MATCH, "pa"))
+        self.assertEqual(identity.classify(similarities(OTHER, PROFILES))[0], identity.STRANGER)
+        band = near(A, (identity.STRANGER_MAX + MATCH_MIN) / 2)
+        self.assertEqual(identity.classify(similarities(band, PROFILES))[0], identity.ABSTAIN)
+        self.assertEqual(identity.classify(similarities(unit(A + B), PROFILES))[0], identity.ABSTAIN)
+
+    def test_abstaining_views_keep_the_name_and_carry_it(self):
+        t = self.name_alex()
+        self.assertEqual(self.m.state_of(1, t), "Confirmed")
+        band = near(A, (identity.STRANGER_MAX + MATCH_MIN) / 2)
+        for i in range(1, 15):  # 7 s of no usable face, or uncertain similarities
+            self.m.observe(1, t + i * 0.5, None if i % 2 else band)
+        t += 7.0
+        self.assertEqual(self.m.labels([1], t), {1: "pa"})
+        self.assertEqual(self.m.state_of(1, t), "Carried")
+        self.assertGreater(self.m.evidence_age(1, t), identity.CONFIRMED_FRESH_S)
+
+    def test_three_strangers_withdraw_the_name(self):
+        t = self.name_alex()
+        for i in range(1, identity.STRANGER_DROP):
+            self.m.observe(1, t + i * 0.5, OTHER)
+        self.assertEqual(self.m.labels([1], t + 1.0), {1: "pa"})
+        self.m.observe(1, t + 1.5, OTHER)
+        self.assertEqual(self.m.labels([1], t + 1.5), {1: None})
+        self.assertEqual(self.m.state_of(1, t + 1.5), "Unknown")
+
+    def test_abstain_between_strangers_changes_nothing(self):
+        t = self.name_alex()
+        for i, v in enumerate([OTHER, None, OTHER, None], start=1):
+            self.m.observe(1, t + i * 0.5, v)
+        self.assertEqual(self.m.labels([1], t + 2.0), {1: "pa"})
+
+    def test_a_match_resets_the_stranger_count(self):
+        t = self.name_alex()
+        for i, v in enumerate([OTHER, OTHER, near(A, 0.7), OTHER, OTHER], start=1):
+            self.m.observe(1, t + i * 0.5, v)
+        self.assertEqual(self.m.labels([1], t + 2.5), {1: "pa"})
+
+    def test_invalidate_returns_to_unknown_until_fresh_matches(self):
+        t = self.name_alex()
+        self.m.invalidate(1)
+        self.assertEqual(self.m.labels([1], t), {1: None})
+        for i in range(1, VOTES_NEEDED + 1):
+            self.m.observe(1, t + i * 0.5, near(A, 0.7))
+        self.assertEqual(self.m.labels([1], t + VOTES_NEEDED * 0.5), {1: "pa"})
+
+
+class QualityGateTest(unittest.TestCase):
+    sharp = np.random.default_rng(5).integers(0, 255, (300, 300, 3), dtype=np.uint8)
+    blurred = np.full((300, 300, 3), 128, np.uint8)
+
+    @staticmethod
+    def row(score=0.95, w=80, eyes=((120, 120), (160, 120)), nose=(140, 140)):
+        (rx, ry), (lx, ly) = eyes
+        return np.array([100, 90, w, w * 1.2, rx, ry, lx, ly, nose[0], nose[1], 0, 0, 0, 0, score], np.float32)
+
+    def test_a_clear_frontal_face_passes(self):
+        self.assertEqual(identity.face_quality(self.sharp, self.row()), (True, ""))
+
+    def test_poor_views_fail_the_gate(self):
+        cases = {"score": self.row(score=0.7), "small": self.row(w=30),
+                 "turned": self.row(nose=(163, 140)), "tilted": self.row(eyes=((120, 100), (160, 140)))}
+        for name, row in cases.items():
+            with self.subTest(name):
+                self.assertFalse(identity.face_quality(self.sharp, row)[0])
+        self.assertFalse(identity.face_quality(self.blurred, self.row())[0], "a blurred crop must abstain")
+
+    def test_zero_landmarks_skip_the_turn_check(self):
+        row = self.row()
+        row[4:14] = 0
+        self.assertTrue(identity.face_quality(self.sharp, row)[0])
+
+
+class Phase2EngineTest(unittest.TestCase):
+    frame, setUp, run_engine = EngineTest.frame, EngineTest.setUp, EngineTest.run_engine
+    def test_f1_name_is_held_through_missed_frames(self):
+        control = IdentityControl(True, PROFILES)
+        engine, _ = self.run_engine(control)
+        self.assertEqual(engine.labels[1], "Alex")
+        alex = self.tracks[0]
+        for i, misses in enumerate((1, 5, 15)):  # still held by PersonTracker (<= TRACK_MAX_MISSES)
+            alex.misses = misses
+            result = engine.process(self.frame, self.tracks, 3.1 + i * 0.6)
+            self.assertEqual(engine.labels.get(1), "Alex", f"name lost at misses={misses}")
+        alex.misses = 0
+        engine.process(self.frame, self.tracks, 5.0)
+        self.assertEqual(engine.labels[1], "Alex")
+        self.assertIn(1, engine.matcher.tracks)
+        self.tracks.remove(alex)  # PersonTracker dropped the track
+        engine.process(self.frame, self.tracks, 5.6)
+        self.assertNotIn(1, engine.labels)
+        self.assertNotIn(1, engine.matcher.tracks)
+
+    def test_f3_a_new_tracker_id_starts_unknown(self):
+        engine, _ = self.run_engine(IdentityControl(True, PROFILES))
+        self.assertEqual(engine.labels[1], "Alex")
+        alex = self.tracks.pop(0)
+        newcomer = _Track(7, alex.box, tuple(alex.joints[0]))  # same place, new ID
+        self.tracks.insert(0, newcomer)
+        self.models.vectors[7] = near(A, 0.75)
+        result = engine.process(self.frame, self.tracks, 10.0)
+        self.assertEqual(engine.labels[7], "Unknown")
+        self.assertNotIn(1, engine.labels)
+
+    def test_result_reports_states_and_evidence_age(self):
+        engine, results = self.run_engine(IdentityControl(True, PROFILES))
+        self.assertEqual(results[-1].states, {1: "Confirmed", 2: "Unknown"})
+        self.assertIn(1, results[-1].evidence_age_s)
+        self.assertEqual(identity.IdentityResult({}, {}).states, {})  # old callers still work
+
+    def test_upright_overlap_resets_both_names_until_fresh_faces(self):
+        alex = _UprightTrack(1, (100, 40, 300, 460), 160, 40)
+        bea = _UprightTrack(2, (380, 40, 580, 460), 480, 40)
+        self.tracks[:] = [alex, bea]
+        self.models.vectors.update({1: near(A, 0.75), 2: near(B, 0.75)})
+        control = IdentityControl(True, PROFILES)
+        engine, _ = self.run_engine(control)
+        self.assertEqual(engine.labels, {1: "Alex", 2: "Bea"})
+        bea.box, bea.joints = (160, 40, 360, 460), _upright_joints(250, 40)  # IoU with Alex ~0.54
+        self.assertGreaterEqual(identity.box_iou(alex.box, bea.box), identity.OVERLAP_INVALIDATE_IOU)
+        engine.process(self.frame, self.tracks, 3.05)
+        self.assertEqual(engine.labels, {1: "Unknown", 2: "Unknown"})
+        for i in range(1, 9):  # fresh, unambiguous faces confirm them again
+            engine.process(self.frame, self.tracks, 3.05 + i * 0.5)
+        self.assertEqual(engine.labels, {1: "Alex", 2: "Bea"})
 
 
 def _fall_frames():
