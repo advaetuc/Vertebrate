@@ -27,7 +27,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .fallanalysis import torso_upright
+from .fallanalysis import HIPS, SHOULDERS, joint_midpoint, torso_upright
 
 APP_DIR = Path(__file__).resolve().parent.parent
 IDENTITY_DIR = APP_DIR / "runtime" / "identity"   # Git-ignored with runtime/
@@ -62,7 +62,13 @@ TURN_EYE_MARGIN = 0.15    # the nose must lie this share of the eye distance ins
 TILT_MAX_DEG = 30.0       # eye line steeper than this = tilted head
 OVERLAP_INVALIDATE_IOU = 0.45  # two upright people this overlapped may swap tracker IDs: names reset
 IDENTITY_INTERVAL_S = 0.5 # faces are looked for at most this often (camera thread)
-DETECT_MAX_WIDTH = 960    # the frame is shrunk to this width for face detection
+HEAD_CROP_SIZE = 320      # upright head crops are at most this many pixels square (never enlarged)
+EYE_CONF_MIN = 0.5        # both eyes at least this confident give the head roll
+HEAD_EYE_SCALE = 4.5      # head crop side = this x the eye distance
+HEAD_TORSO_SCALE = 1.0    # ...or this x the shoulder-hip length when the eyes are unsure
+HEAD_ABOVE_SHOULDER = 0.45  # head centre this many torso lengths above the shoulders, along the torso
+RETRY_ANGLES_DEG = (30.0, -30.0)  # extra rolls tried when the roll did not come from confident eyes
+EXCLUSIVE_GROW = 0.2      # a face is skipped if another person's nose or eye lies in it (grown by this)
 EMIT_EVERY_S = 1.0        # the window gets the labels at least this often when they do not change
 
 NOSE_EYES = (0, 1, 2)     # COCO keypoints used to tie a face to a person
@@ -343,15 +349,16 @@ def decide(scores: list[tuple[float, str]]) -> tuple[str | None, float]:
     return (pid if kind == MATCH else None), best
 
 
-def face_quality(frame, face_row) -> tuple[bool, str]:
+def face_quality(frame, face_row, scale: float = 1.0) -> tuple[bool, str]:
     """(True, "") when a live face is good enough to judge: detector score,
-    width, nose between the eyes (not turned), eye line level (not tilted) and a
-    sharp crop. All-zero landmarks (test fakes) skip the turn and tilt checks."""
+    width (in original frame pixels: `scale` is the crop's shrink factor), nose
+    between the eyes (not turned), eye line level (not tilted) and a sharp crop.
+    All-zero landmarks (test fakes) skip the turn and tilt checks."""
     import cv2
     x, y, w, h = (float(v) for v in face_row[:4])
     if float(face_row[-1]) < LIVE_SCORE_MIN:
         return False, "low detector score"
-    if w < LIVE_FACE_MIN_PX:
+    if w / scale < LIVE_FACE_MIN_PX:
         return False, "face too small"
     marks = np.asarray(face_row[4:14], dtype=np.float32)
     if np.any(marks):
@@ -370,6 +377,84 @@ def face_quality(frame, face_row) -> tuple[bool, str]:
     if float(cv2.Laplacian(gray, cv2.CV_64F).var()) < LIVE_SHARPNESS_MIN:
         return False, "blurred"
     return True, ""
+
+
+def current_pose(track, t: float):
+    """(joints, confs) of this track from THIS frame (history.latest at time t),
+    else (None, None): stale Track.joints are never used for a head crop."""
+    history = getattr(track, "history", None)
+    latest = history.latest if history is not None else None
+    if latest is None or latest.t != t:
+        return None, None
+    return latest.joints, latest.confs
+
+
+def head_plan(box, joints, confs) -> tuple[np.ndarray, float, float, str]:
+    """(centre, side, roll degrees, source) of a head crop: roll from the eye
+    line when both eyes are confident, else from the hip-to-shoulder axis, else
+    the top of the box with 0 degrees. Roll is clockwise in the image (y down)."""
+    def seen(i, conf_min=0.0):
+        return (joints is not None and np.isfinite(joints[i]).all()
+                and (confs is None or conf_min <= 0 or float(confs[i]) >= conf_min))
+    if seen(1, EYE_CONF_MIN) and seen(2, EYE_CONF_MIN):
+        left, right = joints[1].astype(np.float64), joints[2].astype(np.float64)  # COCO 1 = person's left eye
+        distance = float(np.hypot(*(left - right)))
+        if distance >= 4:
+            roll = float(np.degrees(np.arctan2(left[1] - right[1], left[0] - right[0])))
+            centre = joints[0].astype(np.float64) if seen(0) else (left + right) / 2
+            return centre, HEAD_EYE_SCALE * distance, roll, "eyes"
+    if joints is not None:
+        shoulders, hips = joint_midpoint(joints, SHOULDERS), joint_midpoint(joints, HIPS)
+        if shoulders is not None and hips is not None:
+            up = (shoulders - hips).astype(np.float64)
+            length = float(np.hypot(*up))
+            if length >= 10:
+                roll = float(np.degrees(np.arctan2(up[0], -up[1])))
+                return shoulders + up * HEAD_ABOVE_SHOULDER, HEAD_TORSO_SCALE * length, roll, "torso"
+    x1, y1, x2, _y2 = (float(v) for v in box)
+    side = max(1.0, x2 - x1)
+    return np.array([(x1 + x2) / 2, y1 + side / 2]), side, 0.0, "box"
+
+
+def warp_head(frame, centre, side: float, roll: float):
+    """(crop, matrix, scale): a square crop around `centre`, rotated by `roll`
+    so the head is upright, at most HEAD_CROP_SIZE pixels and never enlarged.
+    `matrix` maps frame pixels to crop pixels."""
+    import cv2
+    out = int(max(16, min(HEAD_CROP_SIZE, round(side))))
+    scale = out / max(float(side), 1.0)
+    cx, cy = float(centre[0]), float(centre[1])
+    matrix = cv2.getRotationMatrix2D((cx, cy), float(roll), scale)
+    matrix[0, 2] += out / 2 - cx
+    matrix[1, 2] += out / 2 - cy
+    crop = cv2.warpAffine(frame, matrix, (out, out), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT)
+    return crop, matrix, scale
+
+
+def face_box_in_frame(face_row, matrix) -> tuple[float, float, float, float]:
+    """The face box of a crop, mapped back to frame pixels (bounding box of its corners)."""
+    import cv2
+    x, y, w, h = (float(v) for v in face_row[:4])
+    inverse = cv2.invertAffineTransform(matrix)
+    corners = np.array([[x, y, 1], [x + w, y, 1], [x, y + h, 1], [x + w, y + h, 1]], dtype=np.float64)
+    points = corners @ inverse.T
+    return float(points[:, 0].min()), float(points[:, 1].min()), float(points[:, 0].max()), float(points[:, 1].max())
+
+
+def head_points(joints, confs) -> list:
+    """This frame's nose (already confidence-gated by the pose filter) and its
+    eyes when at least EYE_CONF_MIN confident."""
+    if joints is None:
+        return []
+    return [joints[i] for i in NOSE_EYES if np.isfinite(joints[i]).all()
+            and (i == 0 or confs is None or float(confs[i]) >= EYE_CONF_MIN)]
+
+
+def holds_other_head(box, points) -> bool:
+    """True when any of these (other people's nose/eye) points lies in the grown box."""
+    x1, y1, x2, y2 = box
+    gx, gy = EXCLUSIVE_GROW * (x2 - x1), EXCLUSIVE_GROW * (y2 - y1)
+    return any(x1 - gx <= px <= x2 + gx and y1 - gy <= py <= y2 + gy for px, py in points)
 
 
 def box_iou(a, b) -> float:
@@ -606,23 +691,48 @@ class IdentityEngine:
         self._overlapping = now
 
     def _run(self, frame, visible, t: float) -> None:
-        import cv2
+        """One identity pass: for each visible person, an upright head crop from
+        this frame's keypoints (YuNet + SFace on the crop only)."""
         if self.models is None:
             self.models = self.model_factory()
         start = time.perf_counter()
-        h, w = frame.shape[:2]
-        scale = min(1.0, DETECT_MAX_WIDTH / float(w))
-        small = cv2.resize(frame, (int(w * scale), int(h * scale)), interpolation=cv2.INTER_AREA) if scale < 1 else frame
-        faces = self.models.detect(small)
-        if len(faces):
-            faces = faces.copy()
-            faces[:, :14] /= scale  # back to full-frame pixels
-        people = [(tr.id, tr.box, getattr(tr, "joints", None)) for tr in visible]
-        for tid, fi in assign_faces(faces, people).items():
-            usable, _why = face_quality(frame, faces[fi])  # poor views ABSTAIN: no descriptor, no change
-            self.matcher.observe(tid, t, self.models.embed(frame, faces[fi]) if usable else None)
+        poses = {tr.id: current_pose(tr, t) for tr in visible}
+        heads = {tid: head_points(joints, confs) for tid, (joints, confs) in poses.items()}
+        for tr in visible:
+            joints, confs = poses[tr.id]
+            others = [point for tid, points in heads.items() if tid != tr.id for point in points]
+            self.matcher.observe(tr.id, t, self._head_descriptor(frame, tr.box, joints, confs, others))
         took = (time.perf_counter() - start) * 1000.0
         self.ms = took if self.ms == 0 else self.ms + 0.3 * (took - self.ms)
+
+    def _head_descriptor(self, frame, box, joints, confs, others):
+        """The descriptor of this person's face, or None (ABSTAIN) when no usable
+        face is found, or the face found holds someone else's nose or eye."""
+        centre, side, roll, source = head_plan(box, joints, confs)
+        extra = () if source == "eyes" else RETRY_ANGLES_DEG  # retry only when the eyes did not give the roll
+        for offset in (0.0,) + tuple(extra):
+            crop, matrix, scale = warp_head(frame, centre, side, roll + offset)
+            face = self._central_face(crop, scale)
+            if face is None:
+                continue
+            if holds_other_head(face_box_in_frame(face, matrix), others):
+                return None
+            if face_quality(crop, face, scale)[0]:
+                return self.models.embed(crop, face)
+        return None
+
+    def _central_face(self, crop, scale: float):
+        """The detected face nearest the crop centre (within half the crop),
+        large enough in frame pixels; None if there is none."""
+        half = crop.shape[0] / 2
+        best, best_d = None, half
+        for face in self.models.detect(crop):
+            if float(face[-1]) < LIVE_SCORE_MIN or float(face[2]) / scale < LIVE_FACE_MIN_PX:
+                continue
+            d = float(np.hypot(face[0] + face[2] / 2 - half, face[1] + face[3] / 2 - half))
+            if d <= best_d:
+                best, best_d = face, d
+        return best
 
 
 ID_BGR = (255, 200, 90)  # light blue tag (OpenCV BGR); distinct from the posture colours

@@ -14,6 +14,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
+import cv2
 import numpy as np
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -272,18 +273,151 @@ class _FakeLiveModels:
         return OTHER
 
 
+# -- A small synthetic scene for the engine (no real face models) --------------
+# Each face is a textured disc in its person's colour with white eyes and a red
+# nose; each person also has COCO keypoints (nose, eyes, shoulders, hips) in the
+# track's PoseHistory. _FaceFinder plays YuNet: it finds the markers but, like a
+# frontal face detector, misses faces whose eye line is more than 15 degrees off
+# level. Its embed() plays SFace: the face colour picks the profile vector.
+
+FACE_COLOURS = {"Alex": (200, 90, 60), "Bea": (60, 170, 90), "Zed": (150, 150, 40)}
+FACE_VECTORS = {"Alex": near(A, 0.75), "Bea": near(B, 0.75)}
+
+
+def _rot(v, deg):
+    c, s_ = np.cos(np.radians(deg)), np.sin(np.radians(deg))
+    return np.array([v[0] * c - v[1] * s_, v[0] * s_ + v[1] * c], dtype=np.float32)
+
+
+class _SceneTrack:
+    def __init__(self, tid, box):
+        from app_modules.fallanalysis import PoseHistory
+        self.id, self.box, self.misses = tid, box, 0
+        self.joints = np.full((17, 2), np.nan, dtype=np.float32)
+        self.history = PoseHistory()
+
+
+class ScenePerson:
+    def __init__(self, tid, face, who="Alex", size=80, roll=0.0, torso_roll=None, eyes_conf=0.9,
+                 face_visible=True, head_conf=0.9, box=None):
+        self.face, self.who, self.size, self.roll = np.array(face, np.float32), who, size, roll
+        self.torso_roll = roll if torso_roll is None else torso_roll
+        self.eyes_conf, self.head_conf, self.face_visible = eyes_conf, head_conf, face_visible
+        x, y = face
+        self.track = _SceneTrack(tid, box or (x - 1.5 * size, y - 0.6 * size, x + 1.5 * size, y + 3.2 * size))
+        self._box = box
+
+    def keypoints(self):
+        c, s = self.face, self.size
+        k = np.zeros((17, 2), np.float32)
+        k[0] = c + _rot((0, 0.1 * s), self.roll)
+        k[1] = c + _rot((0.2 * s, -0.1 * s), self.roll)   # person's left eye: image right when upright
+        k[2] = c + _rot((-0.2 * s, -0.1 * s), self.roll)
+        k[5] = c + _rot((0.6 * s, 0.9 * s), self.torso_roll)
+        k[6] = c + _rot((-0.6 * s, 0.9 * s), self.torso_roll)
+        k[11] = c + _rot((0.4 * s, 2.9 * s), self.torso_roll)
+        k[12] = c + _rot((-0.4 * s, 2.9 * s), self.torso_roll)
+        return k
+
+    def confs(self):
+        c = np.full(17, 0.9, np.float32)
+        c[1] = c[2] = self.eyes_conf
+        c[0] = self.head_conf
+        return c
+
+    def observe(self, t, stale_keypoints=None):
+        from app_modules.fallanalysis import visible_joints
+        x, y, s = float(self.face[0]), float(self.face[1]), self.size
+        tr = self.track
+        if self._box is None:
+            tr.box = (x - 1.5 * s, y - 0.6 * s, x + 1.5 * s, y + 3.2 * s)
+        kps, confs = (self.keypoints() if stale_keypoints is None else stale_keypoints), self.confs()
+        tr.joints = visible_joints(kps, confs)
+        tr.history.append(t, tr.box, kps, "standing", confs)
+
+    def draw(self, frame):
+        if not self.face_visible:
+            return
+        s, c = self.size, self.face
+        r = int(s / 2)
+        rng = np.random.default_rng(int(c[0] * 7 + c[1]))
+        patch = np.clip(np.array(FACE_COLOURS[self.who], np.float32) + rng.normal(0, 25, (2 * r + 1, 2 * r + 1, 3)),
+                        0, 180).astype(np.uint8)
+        mask = np.zeros((2 * r + 1, 2 * r + 1), np.uint8)
+        cv2.circle(mask, (r, r), r, 255, -1)
+        x0, y0 = int(c[0]) - r, int(c[1]) - r
+        region = frame[y0:y0 + 2 * r + 1, x0:x0 + 2 * r + 1]
+        region[mask > 0] = patch[mask > 0]
+        k = self.keypoints()
+        dot = max(2, int(round(0.06 * s)))
+        for i in (1, 2):
+            cv2.circle(frame, tuple(int(v) for v in np.round(k[i])), dot, (255, 255, 255), -1)
+        cv2.circle(frame, tuple(int(v) for v in np.round(k[0])), dot, (0, 0, 255), -1)
+
+
+def render(people, shape=(480, 640)):
+    frame = np.full((*shape, 3), 90, np.uint8)
+    for person in people:
+        person.draw(frame)
+    return frame
+
+
+def _blobs(mask):
+    n, _labels, stats, cents = cv2.connectedComponentsWithStats(mask.astype(np.uint8))
+    return [cents[i] for i in range(1, n) if stats[i, cv2.CC_STAT_AREA] >= 3]
+
+
+class _FaceFinder:
+    def __init__(self):
+        self.calls = 0
+
+    def detect(self, image):
+        self.calls += 1
+        eyes = _blobs(image.min(axis=2) >= 200)
+        noses = _blobs((image[:, :, 2] >= 200) & (image[:, :, 1] <= 90) & (image[:, :, 0] <= 90))
+        rows = []
+        for n in noses:
+            if len(eyes) < 2:
+                break
+            a, b = sorted(sorted(eyes, key=lambda e: float(np.hypot(*(e - n))))[:2], key=lambda e: e[0])
+            if abs(np.degrees(np.arctan2(b[1] - a[1], b[0] - a[0]))) > 15:
+                continue  # a frontal face detector misses tilted faces
+            size = float(np.hypot(*(b - a))) / 0.4
+            cx, cy = (a + b) / 2 + (0, 0.1 * size)
+            rows.append([cx - size / 2, cy - size / 2, size, size, a[0], a[1], b[0], b[1], n[0], n[1],
+                         0, 0, 0, 0, 0.95])
+        return np.array(rows, dtype=np.float32).reshape(-1, 15)
+
+    def embed(self, image, row):
+        x, y, w, h = (float(v) for v in row[:4])
+        patch = image[int(y + 0.6 * h):int(y + 0.8 * h), int(x + 0.3 * w):int(x + 0.7 * w)].reshape(-1, 3)
+        colour = np.median(patch, axis=0) if len(patch) else np.zeros(3)
+        who = min(FACE_COLOURS, key=lambda k: float(np.linalg.norm(colour - FACE_COLOURS[k])))
+        if float(np.linalg.norm(colour - FACE_COLOURS[who])) > 45:
+            return OTHER
+        return FACE_VECTORS.get(who, OTHER)
+
+
 class EngineTest(unittest.TestCase):
-    frame = np.random.default_rng(3).integers(0, 255, (480, 640, 3), dtype=np.uint8)  # sharp enough to pass the gate
-
     def setUp(self):
-        self.tracks = [_Track(1, (100, 40, 220, 460), (160, 90)), _Track(2, (380, 40, 500, 460), (440, 90))]
-        self.models = _FakeLiveModels(self.tracks, {1: near(A, 0.75), 2: OTHER})
+        self.people = [ScenePerson(1, (160, 110), "Alex"), ScenePerson(2, (480, 110), "Zed")]
+        self.tracks = [p.track for p in self.people]
+        self.models = _FaceFinder()
+        self.frame = render(self.people)
 
-    def run_engine(self, control, seconds=3.0, factory=None, fps=15):
-        engine = IdentityEngine(control, factory or (lambda: self.models))
+    def step(self, engine, t):
+        held = {tr.id for tr in self.tracks}
+        for person in self.people:
+            if person.track.id in held and person.track.misses == 0:
+                person.observe(t)
+        self.frame = render([p for p in self.people if p.track.id in held])
+        return engine.process(self.frame, self.tracks, t)
+
+    def run_engine(self, control, seconds=3.0, factory=None, fps=15, t0=0.0, engine=None):
+        engine = engine or IdentityEngine(control, factory or (lambda: self.models))
         results = []
         for i in range(int(seconds * fps)):
-            result = engine.process(self.frame, self.tracks, i / fps)
+            result = self.step(engine, t0 + i / fps)
             if result is not None:
                 results.append(result)
         return engine, results
@@ -293,7 +427,8 @@ class EngineTest(unittest.TestCase):
         self.assertEqual(engine.labels, {1: "Alex", 2: "Unknown"})
         self.assertEqual(results[-1].labels, {1: "Alex", 2: "Unknown"})
         self.assertEqual(results[-1].status["state"], "ready")
-        self.assertLessEqual(self.models.detects, int(3.0 / IDENTITY_INTERVAL_S) + 1)  # not every frame
+        passes = int(3.0 / IDENTITY_INTERVAL_S) + 1
+        self.assertLessEqual(self.models.calls, 2 * passes)  # one crop per person per pass, not every frame
 
     def test_off_means_no_models_loaded_and_no_labels(self):
         calls = []
@@ -308,10 +443,10 @@ class EngineTest(unittest.TestCase):
         engine, results = self.run_engine(IdentityControl(True, PROFILES), factory=missing)
         self.assertEqual((engine.state, engine.labels), ("missing", {}))
 
-        class Broken(_FakeLiveModels):
+        class Broken(_FaceFinder):
             def detect(self, image):
                 raise RuntimeError("bad model")
-        engine, _ = self.run_engine(IdentityControl(True, PROFILES), factory=lambda: Broken(self.tracks, {}))
+        engine, _ = self.run_engine(IdentityControl(True, PROFILES), factory=Broken)
         self.assertEqual((engine.state, engine.labels), ("error", {}))
         self.assertIn("bad model", engine.detail)
 
@@ -320,7 +455,7 @@ class EngineTest(unittest.TestCase):
         engine, _ = self.run_engine(control)
         self.assertEqual(engine.labels[1], "Alex")
         control.set_enabled(False)
-        engine.process(self.frame, self.tracks, 10.0)
+        self.step(engine, 10.0)
         self.assertEqual(engine.labels, {})
 
     def test_labels_are_drawn_on_a_copy_only(self):
@@ -332,21 +467,6 @@ class EngineTest(unittest.TestCase):
 
 
 # -- Phase 2: hold through misses (F1), three-way observations (F2), new IDs (F3) --
-
-def _upright_joints(cx, top):
-    """Nose, eyes, shoulders and hips of a standing person (torso_upright is True)."""
-    j = np.full((17, 2), np.nan, dtype=np.float32)
-    j[0], j[1], j[2] = (cx, top + 50), (cx - 12, top + 40), (cx + 12, top + 40)
-    j[5], j[6] = (cx - 40, top + 110), (cx + 40, top + 110)
-    j[11], j[12] = (cx - 30, top + 250), (cx + 30, top + 250)
-    return j
-
-
-class _UprightTrack(_Track):
-    def __init__(self, tid, box, cx, top):
-        super().__init__(tid, box, (cx, top + 50))
-        self.joints = _upright_joints(cx, top)
-
 
 class Phase2MatcherTest(unittest.TestCase):
     def setUp(self):
@@ -435,7 +555,8 @@ class QualityGateTest(unittest.TestCase):
 
 
 class Phase2EngineTest(unittest.TestCase):
-    frame, setUp, run_engine = EngineTest.frame, EngineTest.setUp, EngineTest.run_engine
+    setUp, step, run_engine = EngineTest.setUp, EngineTest.step, EngineTest.run_engine
+
     def test_f1_name_is_held_through_missed_frames(self):
         control = IdentityControl(True, PROFILES)
         engine, _ = self.run_engine(control)
@@ -443,25 +564,25 @@ class Phase2EngineTest(unittest.TestCase):
         alex = self.tracks[0]
         for i, misses in enumerate((1, 5, 15)):  # still held by PersonTracker (<= TRACK_MAX_MISSES)
             alex.misses = misses
-            result = engine.process(self.frame, self.tracks, 3.1 + i * 0.6)
+            self.step(engine, 3.1 + i * 0.6)
             self.assertEqual(engine.labels.get(1), "Alex", f"name lost at misses={misses}")
         alex.misses = 0
-        engine.process(self.frame, self.tracks, 5.0)
+        self.step(engine, 5.0)
         self.assertEqual(engine.labels[1], "Alex")
         self.assertIn(1, engine.matcher.tracks)
         self.tracks.remove(alex)  # PersonTracker dropped the track
-        engine.process(self.frame, self.tracks, 5.6)
+        self.step(engine, 5.6)
         self.assertNotIn(1, engine.labels)
         self.assertNotIn(1, engine.matcher.tracks)
 
     def test_f3_a_new_tracker_id_starts_unknown(self):
         engine, _ = self.run_engine(IdentityControl(True, PROFILES))
         self.assertEqual(engine.labels[1], "Alex")
-        alex = self.tracks.pop(0)
-        newcomer = _Track(7, alex.box, tuple(alex.joints[0]))  # same place, new ID
-        self.tracks.insert(0, newcomer)
-        self.models.vectors[7] = near(A, 0.75)
-        result = engine.process(self.frame, self.tracks, 10.0)
+        self.tracks.pop(0)
+        newcomer = ScenePerson(7, (160, 110), "Alex")  # same place and face, new ID
+        self.people[0] = newcomer
+        self.tracks.insert(0, newcomer.track)
+        self.step(engine, 10.0)
         self.assertEqual(engine.labels[7], "Unknown")
         self.assertNotIn(1, engine.labels)
 
@@ -472,20 +593,119 @@ class Phase2EngineTest(unittest.TestCase):
         self.assertEqual(identity.IdentityResult({}, {}).states, {})  # old callers still work
 
     def test_upright_overlap_resets_both_names_until_fresh_faces(self):
-        alex = _UprightTrack(1, (100, 40, 300, 460), 160, 40)
-        bea = _UprightTrack(2, (380, 40, 580, 460), 480, 40)
-        self.tracks[:] = [alex, bea]
-        self.models.vectors.update({1: near(A, 0.75), 2: near(B, 0.75)})
-        control = IdentityControl(True, PROFILES)
-        engine, _ = self.run_engine(control)
+        alex, bea = ScenePerson(1, (160, 110), "Alex", size=44), ScenePerson(2, (480, 110), "Bea", size=44)
+        self.people[:] = [alex, bea]
+        self.tracks[:] = [alex.track, bea.track]
+        engine, _ = self.run_engine(IdentityControl(True, PROFILES))
         self.assertEqual(engine.labels, {1: "Alex", 2: "Bea"})
-        bea.box, bea.joints = (160, 40, 360, 460), _upright_joints(250, 40)  # IoU with Alex ~0.54
-        self.assertGreaterEqual(identity.box_iou(alex.box, bea.box), identity.OVERLAP_INVALIDATE_IOU)
-        engine.process(self.frame, self.tracks, 3.05)
+        bea.face = np.array((204, 110), np.float32)  # boxes now overlap (IoU 0.5)
+        self.step(engine, 3.05)
+        self.assertGreaterEqual(identity.box_iou(alex.track.box, bea.track.box), identity.OVERLAP_INVALIDATE_IOU)
         self.assertEqual(engine.labels, {1: "Unknown", 2: "Unknown"})
-        for i in range(1, 9):  # fresh, unambiguous faces confirm them again
-            engine.process(self.frame, self.tracks, 3.05 + i * 0.5)
+        self.run_engine(None, seconds=4.0, t0=3.1, engine=engine)  # fresh, unambiguous faces confirm them again
         self.assertEqual(engine.labels, {1: "Alex", 2: "Bea"})
+
+
+# -- Phase 3: pose-guided upright head crops (F4 tilted faces, F6 cost) -----------
+
+class HeadCropTest(unittest.TestCase):
+    def test_eye_line_roll_brings_the_eyes_level(self):
+        person = ScenePerson(1, (320, 200), "Alex", roll=70)
+        person.observe(1.0)
+        latest = person.track.history.latest
+        center, side, roll, source = identity.head_plan(person.track.box, latest.joints, latest.confs)
+        self.assertEqual(source, "eyes")
+        self.assertAlmostEqual(roll, 70, delta=1)
+        crop, matrix, scale = identity.warp_head(render([person]), center, side, roll)
+        right, left = (matrix @ np.append(latest.joints[i], 1.0) for i in (2, 1))
+        self.assertLess(abs(np.degrees(np.arctan2(left[1] - right[1], left[0] - right[0]))), 3)
+        self.assertLessEqual(max(crop.shape[:2]), identity.HEAD_CROP_SIZE)
+
+    def test_torso_axis_when_the_eyes_are_unsure(self):
+        person = ScenePerson(1, (320, 200), "Alex", roll=40, eyes_conf=0.1)
+        person.observe(1.0)
+        latest = person.track.history.latest
+        _c, _s, roll, source = identity.head_plan(person.track.box, latest.joints, latest.confs)
+        self.assertEqual(source, "torso")
+        self.assertAlmostEqual(roll, 40, delta=1)
+
+    def test_no_current_pose_uses_the_top_of_the_box_level(self):
+        box = (100, 50, 300, 450)
+        center, side, roll, source = identity.head_plan(box, None, None)
+        self.assertEqual((source, roll, side), ("box", 0.0, 200))
+        self.assertEqual(tuple(center), (200, 150))
+
+    def test_crops_are_never_enlarged(self):
+        frame = render([])
+        crop, _m, scale = identity.warp_head(frame, (320, 240), 100, 0.0)
+        self.assertEqual((crop.shape[0], scale), (100, 1.0))
+        crop, _m, scale = identity.warp_head(frame, (320, 240), 640, 0.0)
+        self.assertEqual(crop.shape[0], identity.HEAD_CROP_SIZE)
+        self.assertAlmostEqual(scale, identity.HEAD_CROP_SIZE / 640)
+
+
+class Phase3EngineTest(unittest.TestCase):
+    setUp, step, run_engine = EngineTest.setUp, EngineTest.step, EngineTest.run_engine
+
+    def use(self, *people):
+        self.people[:] = list(people)
+        self.tracks[:] = [p.track for p in people]
+
+    def test_f4_a_head_tilted_70_degrees_is_named(self):
+        self.use(ScenePerson(1, (320, 200), "Alex", roll=70))
+        engine, _ = self.run_engine(IdentityControl(True, PROFILES))
+        self.assertEqual(engine.labels, {1: "Alex"})
+
+    def test_torso_roll_retries_plus_and_minus_30_degrees(self):
+        # Eyes unsure: the torso says 40 degrees, the head is at 70; only the +30 retry finds the face.
+        self.use(ScenePerson(1, (320, 200), "Alex", roll=70, torso_roll=40, eyes_conf=0.1))
+        engine, _ = self.run_engine(IdentityControl(True, PROFILES))
+        self.assertEqual(engine.labels, {1: "Alex"})
+
+    def test_retries_only_when_the_eyes_did_not_give_the_roll(self):
+        passes = int(3.0 / IDENTITY_INTERVAL_S) + 1
+        self.use(ScenePerson(1, (320, 200), "Alex", face_visible=False))  # confident eyes, no face found
+        self.run_engine(IdentityControl(True, PROFILES))
+        self.assertLessEqual(self.models.calls, passes)
+        self.models = _FaceFinder()
+        self.use(ScenePerson(1, (320, 200), "Alex", face_visible=False, eyes_conf=0.1))
+        self.run_engine(IdentityControl(True, PROFILES))
+        self.assertGreaterEqual(self.models.calls, 3 * (passes - 1))
+
+    def test_stale_joints_are_not_used_for_the_crop(self):
+        alex = ScenePerson(1, (160, 110), "Alex")
+        bea_face = ScenePerson(9, (480, 110), "Bea")  # a face elsewhere, not a tracked person
+        self.people[:] = [alex, bea_face]
+        self.tracks[:] = [alex.track]
+        engine = IdentityEngine(IdentityControl(True, PROFILES), lambda: self.models)
+        stale = bea_face.keypoints()  # old joints that now point at Bea's face
+        for i in range(45):
+            t = i / 15
+            alex.observe(t - 0.8, stale_keypoints=stale)  # latest pose is 0.8 s old
+            engine.process(render(self.people), self.tracks, t)
+        self.assertEqual(engine.labels, {1: "Alex"})
+
+    def test_a_face_over_another_persons_nose_is_never_used(self):
+        bea = ScenePerson(2, (320, 110), "Bea")
+        # Track 1: no head keypoints, a torso placing its head estimate on Bea's face, and no face of its own.
+        ghost = ScenePerson(1, (320, 110), "Alex", face_visible=False, eyes_conf=0.0, head_conf=0.0)
+        self.use(ghost, bea)
+        engine, _ = self.run_engine(IdentityControl(True, PROFILES), seconds=4.0)
+        self.assertEqual(engine.labels, {1: "Unknown", 2: "Bea"})
+        self.assertEqual(engine.matcher.conflicts, 0, "exclusivity, not the one-profile rule, must stop it")
+
+    def test_face_width_is_judged_in_frame_pixels(self):
+        # A wide box with no pose: the 500 px head crop is shrunk to 320, the 60 px face to ~38 px.
+        far = ScenePerson(1, (320, 120), "Alex", size=60, box=(70, 40, 570, 470))
+        self.use(far)
+        engine = IdentityEngine(IdentityControl(True, PROFILES), lambda: self.models)
+        for i in range(45):
+            engine.process(render(self.people), self.tracks, i / 15)  # no history: box fallback
+        self.assertEqual(engine.labels, {1: "Alex"})
+        tiny = ScenePerson(1, (320, 120), "Alex", size=30)
+        self.use(tiny)
+        engine, _ = self.run_engine(IdentityControl(True, PROFILES))
+        self.assertEqual(engine.labels, {1: "Unknown"})
 
 
 def _fall_frames():
