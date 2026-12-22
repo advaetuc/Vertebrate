@@ -1,6 +1,7 @@
 """CameraThread class."""
 from .common import *  # shared Qt imports, constants, and helpers
 from .fallanalysis import FPS_LOG_EVERY_SECONDS, HISTORY_SECONDS, FrameRateMeter, write_performance_log
+from .identity import IdentityEngine, draw_identity_labels
 from .tracking import PersonTracker
 
 class CameraThread(QThread):
@@ -16,13 +17,21 @@ class CameraThread(QThread):
     # in ms, and how many frames a person's pose history holds at that rate.
     stats_ready = Signal(float, float, int)
     error = Signal(str)
+    # Experimental demo identities (identity.py): a fresh identity.IdentityResult
+    # with {person ID: label} and a status dict. `object` for the same reason as
+    # frame_ready's analysis (int keys). Never part of the fall pipeline.
+    identity_ready = Signal(object)
 
-    def __init__(self, parent=None, recorder=None):
+    def __init__(self, parent=None, recorder=None, identity=None):
         super().__init__(parent)
         self._frame_pending = threading.Event()
         # Optional recorder.FallRecorder: gets every annotated frame (worker thread);
         # it writes on its own thread and never makes detection wait.
         self.recorder = recorder
+        # Optional identity.IdentityControl (set by the window). Identity runs after
+        # the fall pipeline, labels only a display copy of the frame, and any failure
+        # turns it off for the session without stopping detection.
+        self.identity = identity
 
     def frame_consumed(self):
         self._frame_pending.clear()
@@ -45,6 +54,7 @@ class CameraThread(QThread):
                 return
             capture = open_camera(0)
             tracker = PersonTracker()  # fresh IDs and streaks for each camera session
+            engine = IdentityEngine(self.identity) if self.identity is not None else None
             last_stats = last_log = time.monotonic()
             while not self.isInterruptionRequested():
                 ok, frame = capture.read()
@@ -73,11 +83,25 @@ class CameraThread(QThread):
                     except Exception as exc:  # a recording problem must never stop detection
                         print(f"[video] recording stopped: {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
                         self.recorder = None
+                # Identity names go on a DISPLAY copy only, after the recorder has the
+                # frame: they never reach the fall video, the fall log or Discord.
+                display = frame
+                if engine is not None:
+                    try:
+                        result = engine.process(frame, tracker.tracks, frame_time)
+                        if result is not None:
+                            self.identity_ready.emit(result)
+                        if engine.labels:
+                            display = frame.copy()
+                            draw_identity_labels(display, tracker.tracks, engine.labels)
+                    except Exception as exc:  # identity must never stop fall monitoring
+                        print(f"[identity] turned off: {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
+                        engine = None
                 # The evidence count is shown by the sidebar meter, not drawn on the frame.
                 # At most ONE queued frame signal: a slow GUI cannot accumulate
                 # large image buffers. Inference/tracking still see every frame.
                 if not self._frame_pending.is_set() and not self.isInterruptionRequested():
-                    rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+                    rgb = cv2.cvtColor(display, cv2.COLOR_BGR2RGB)
                     h, w = rgb.shape[:2]
                     image = QImage(rgb.data, w, h, rgb.strides[0], QImage.Format.Format_RGB888).copy()
                     self._frame_pending.set()

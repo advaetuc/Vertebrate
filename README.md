@@ -46,6 +46,7 @@ the only optional network use is a text alert to caregivers on Discord.
 - `app_modules/falllogdialog.py`, `videoview.py`, `stattile.py`, and `logomark.py` — other UI widgets.
 - `app_modules/common.py` — shared Qt imports, posture rules, video labels, and the Case Desk palette, focus styles, priority glyphs, and estimate labels.
 - `app_modules/motion.py` — banner and reticle transition durations and the saved reduced-motion preference.
+- `app_modules/identity.py` and `identitydialog.py` — experimental demo identities: local face profiles, cautious matching and the profile manager (see *Demo identities*).
 - `tests/` — automated tests (no camera needed); see *Testing the fall analysis*.
 
 ```mermaid
@@ -220,6 +221,38 @@ space they use, and **Clear video cache** deletes them (after asking; a
 recording in progress and a video still being sent are kept). Untick **Record
 and send fall video** to record nothing. This sends video of the person who fell
 to Discord: make sure everyone being monitored agrees.
+
+### Demo identities (experimental)
+
+For a supervised demo, Vertebrate can show the chosen name of up to **three
+enrolled, consenting participants** next to them in the live view (`ID: Alex`)
+and in the Cases list. Everyone else — and anyone it is unsure about — is
+`ID: Unknown`. It is off by default and never changes fall detection, priority,
+the alarm, the fall log, caregiver messages or the fall video (names are drawn
+only on the on-screen copy of the frame).
+
+1. **One-time setup:** download `face_detection_yunet_2023mar.onnx` (MIT) and
+   `face_recognition_sface_2021dec.onnx` (Apache-2.0) from the OpenCV Zoo
+   (`models/face_detection_yunet` and `models/face_recognition_sface`) and put
+   them in `models/`. Nothing is downloaded automatically; without them the
+   feature simply stays unavailable. No extra Python packages are needed (they
+   run in the pinned OpenCV).
+2. Brief each participant and get their permission (wording in
+   [`docs/PERSON_IDENTITY_DEMO.md`](docs/PERSON_IDENTITY_DEMO.md)).
+3. Sidebar **Demo identities › Manage profiles… › Add person…**: an alias, 3–5
+   clear photos of that person alone (each is checked: one face, large, sharp,
+   and not too similar to another profile), and the consent box.
+4. Tick **Name enrolled people (experimental)**. The header shows **ID on**;
+   **Diagnostics** shows the backend, time per identity pass and any error.
+
+Only face descriptors (128 numbers per photo) are kept, in
+`runtime/identity/profiles.json`; the photos are not copied. **Delete** removes
+one person, **Delete all identity data…** removes the folder. Untick a
+profile to stop naming that person without deleting it. Faces turned away,
+far away, hidden or in poor light stay Unknown, and a name needs several
+agreeing sightings before it appears. Matching thresholds are provisional and
+have not been validated on real participants yet; see the validation plan in
+the design document. This is not proof of identity.
 
 ### Caregiver alerts (Discord)
 

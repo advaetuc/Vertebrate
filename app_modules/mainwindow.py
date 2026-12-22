@@ -13,6 +13,8 @@ from .casepanel import CasePanel
 from .diagnostics import DiagnosticsPopover
 from .fallanalysis import HISTORY_SECONDS, PRIORITY_STYLE
 from .falllog import FallLog
+from .identity import FaceModels, IdentityControl, ProfileStore, models_missing
+from .identitydialog import IdentityDialog
 from .notifypolicy import NotifyPlanner, NotifySnapshot
 from .recorder import (RECORD_INTERVAL_RANGE, RECORD_INTERVAL_S, RECORDINGS_DIR, ClipMatcher, FallRecorder,
                        cache_size, clear_cache)
@@ -148,6 +150,14 @@ class MainWindow(QMainWindow):
         self.alarm = AlarmSound(self)
         self.settings = QSettings("Vertebrate", "Vertebrate")  # per-user, per-device preferences
         self.motion = MotionController(self)
+        # Experimental demo identities (identity.py): local profiles, the on/off
+        # switch the camera thread reads, and the latest labels for the Cases list.
+        self.identity_store = ProfileStore()
+        self.identity_control = IdentityControl(self._setting_bool("identity/enabled", False),
+                                                self.identity_store.snapshot())
+        self._identity_labels: dict[int, str] = {}
+        self._identity_status: dict | None = None
+        self.identity_dialog = None
         self.notifier = DiscordNotifier(self.settings, self)  # caregiver alerts (off until set up)
         self.notifier.result.connect(self.notification_result)
         # Fall video (recorder.py): the recorder of the current or last camera session,
@@ -234,6 +244,11 @@ class MainWindow(QMainWindow):
         device = make_label(self.fall_log.device, 12, obj="chip")
         device.setToolTip("This device. Its fall log and alarm setting are kept separately.")
         row.addWidget(device)
+        self.identity_chip = make_label("ID on", 12, QFont.Weight.DemiBold, obj="chip")
+        self.identity_chip.setAccessibleName("Demo identity matching is on")
+        self.identity_chip.setToolTip("Demo identity matching is on (experimental). Names show only in this window.")
+        self.identity_chip.setVisible(self.identity_control.snapshot()[0])
+        row.addWidget(self.identity_chip)
         self.clock_label = make_label("", 13, mono=True, obj="muted")
         row.addWidget(self.clock_label)
         row.addSpacing(4)
@@ -374,6 +389,7 @@ class MainWindow(QMainWindow):
         column.addWidget(self._build_alarm_card())
         column.addWidget(self._build_caregiver_card())
         column.addWidget(self._build_video_card())
+        column.addWidget(self._build_identity_card())
         column.addWidget(self._build_stats_card())
         column.addStretch()
         scroll.setWidget(inner)
@@ -486,6 +502,86 @@ class MainWindow(QMainWindow):
         layout.addWidget(self.clear_cache_button, alignment=Qt.AlignmentFlag.AlignLeft)
         self.refresh_video_card()
         return self.video_card
+
+    def _build_identity_card(self) -> QFrame:
+        self.identity_card = _CollapsibleCard("Demo identities")
+        layout = self.identity_card.content
+        self.identity_toggle = QCheckBox("Name enrolled people (experimental)")
+        self.identity_toggle.setAccessibleName("Name enrolled people")
+        self.identity_toggle.setToolTip("Matches faces in the live view against up to three enrolled, consenting "
+                                        "participants. Shows Unknown when unsure. Never affects fall detection.")
+        self.identity_toggle.setChecked(self.identity_control.snapshot()[0])
+        self.identity_toggle.toggled.connect(self._identity_toggled)
+        layout.addWidget(self.identity_toggle)
+        self.identity_detail = make_label("", 12, obj="muted", wrap=True)
+        layout.addWidget(self.identity_detail)
+        self.identity_button = QPushButton("Manage profiles…")
+        self.identity_button.setObjectName("ghost")
+        self.identity_button.setAccessibleName("Manage demo identity profiles")
+        self.identity_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.identity_button.clicked.connect(self.open_identities)
+        layout.addWidget(self.identity_button, alignment=Qt.AlignmentFlag.AlignLeft)
+        self.refresh_identity_card()
+        return self.identity_card
+
+    @Slot(bool)
+    def _identity_toggled(self, enabled: bool) -> None:
+        self.settings.setValue("identity/enabled", enabled)
+        self.identity_control.set_enabled(enabled)
+        if not enabled:
+            self._identity_labels = {}
+            self._refresh_cases()
+        self.identity_chip.setVisible(enabled)
+        self.refresh_identity_card()
+
+    def refresh_identity_card(self) -> None:
+        count = len(self.identity_store.profiles)
+        active = len(self.identity_store.snapshot())
+        enabled = self.identity_toggle.isChecked()
+        status = self._identity_status or {}
+        if self.identity_store.error:
+            detail = self.identity_store.error
+        elif models_missing():
+            detail = "Face model files are missing in models/ (see README). Fall monitoring is not affected."
+        elif not enabled:
+            detail = f"Off. {count} of 3 profiles enrolled."
+        elif status.get("state") == "error":
+            detail = f"Stopped after an error; fall monitoring goes on. {status.get('detail', '')}"
+        elif not active:
+            detail = "On, but no enabled profiles. Add people under Manage profiles."
+        else:
+            named = sum(1 for label in self._identity_labels.values() if label != "Unknown")
+            live = f" · {named} named now" if self.worker is not None and self._identity_labels else ""
+            detail = f"On · {active} profile(s){live}. Names show only in this window; never in alerts, video or the log."
+        self.identity_detail.setText(detail)
+        self.identity_card.summary.setText(f"ID {'on' if enabled else 'off'} · {count} enrolled")
+
+    @Slot()
+    def open_identities(self) -> None:
+        if self.identity_dialog is None:
+            self.identity_dialog = IdentityDialog(self.identity_store, FaceModels, self)
+            self.identity_dialog.profiles_changed.connect(self._identity_profiles_changed)
+        self.identity_dialog.refresh()
+        self.identity_dialog.show()
+        self.identity_dialog.raise_()
+        self.identity_dialog.activateWindow()
+
+    @Slot()
+    def _identity_profiles_changed(self) -> None:
+        self.identity_control.set_profiles(self.identity_store.snapshot())
+        self.refresh_identity_card()
+
+    @Slot(object)
+    def show_identity(self, result) -> None:
+        """Latest demo identity labels and status from the camera thread (never
+        used by the fall log, alarm, notification planners or fall video)."""
+        if self.sender() is not self.worker or self._stopping:
+            return
+        self._identity_labels = dict(result.labels) if self.identity_toggle.isChecked() else {}
+        self._identity_status = dict(result.status)
+        self.diagnostics.record_identity(self._identity_status)
+        self.refresh_identity_card()
+        self._refresh_cases()
 
     def _setting_bool(self, key: str, default: bool) -> bool:
         value = self.settings.value(key, default)
@@ -862,6 +958,7 @@ class MainWindow(QMainWindow):
             state=self._state, reports=self._aftermath, current=current,
             priority=priority,
             last_finished=self.fall_log.last_finished, streak=self._evidence, leader_id=self._leader_id,
+            names=self._identity_labels,
         )
         active = (sum(self._aftermath.get(pid, {}).get("status") != "recovered"
                       for pid in current["people"]) if current is not None else 0)
@@ -909,7 +1006,8 @@ class MainWindow(QMainWindow):
         self.video.show_message("Starting camera…", "Loading the pose model. This takes a few seconds.")
         self.recorder = (FallRecorder(self.video_interval.value(), on_clip=self.clip_ready.emit)
                          if self.video_toggle.isChecked() else None)
-        self.worker = CameraThread(self, recorder=self.recorder)
+        self.worker = CameraThread(self, recorder=self.recorder, identity=self.identity_control)
+        self.worker.identity_ready.connect(self.show_identity, Qt.ConnectionType.QueuedConnection)
         self.worker.frame_ready.connect(self.show_frame, Qt.ConnectionType.QueuedConnection)
         self.worker.stats_ready.connect(self.show_stats, Qt.ConnectionType.QueuedConnection)
         self.worker.error.connect(self.show_error, Qt.ConnectionType.QueuedConnection)
@@ -1018,6 +1116,10 @@ class MainWindow(QMainWindow):
         self._frame_times.clear()
         self._detect_fps = None
         self._evidence = 0
+        self._identity_labels = {}
+        self._identity_status = None
+        self.diagnostics.record_identity(None)
+        self.refresh_identity_card()
         self.start_button.setEnabled(True)
         self.stop_button.setEnabled(False)
         if self._error:

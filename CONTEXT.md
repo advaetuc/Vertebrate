@@ -2,7 +2,7 @@
 
 **Role:** Repository-specific source of truth for engineers and coding agents.  
 **Active application:** `app.py` (launcher) + the `app_modules/` package.  
-**Reconciled:** 2026-11-29 through Case Desk Phase 6 and Fall Engine v2 Phases 0-3.\
+**Reconciled:** 2026-11-29 through Case Desk Phase 6 and Fall Engine v2 Phases 0-3; demo identities added 2026-12-21.\
 **Handoff state:** see `HANDOFF.md` (status, open items, next steps).
 
 This document describes the inspected workspace. It distinguishes active code
@@ -413,6 +413,8 @@ video (see *Fall video*).
 |---|---|---|
 | Webcam frame | Worker memory | BGR NumPy array, annotated in place |
 | Recording segments | `runtime/cache/recordings/segments/` | MJPEG, 640 px, 10 fps; deleted unless a fall happened; Git-ignored |
+| Demo identity profiles | `runtime/identity/profiles.json` | Aliases and face descriptors only (no photos); Git-ignored; deleted from the profile manager |
+| Identity switch | `QSettings` `identity/enabled` | Default off |
 | Fall clips | `runtime/cache/recordings/clips/` | Compressed MP4 ≤ 8 MB, kept after sending until **Clear video cache**; Git-ignored |
 | Model result | One inference iteration | Boxes (conf ≥ 0.45), `keypoints.xy` and `keypoints.conf` |
 | Person tracks | Worker session | ID, box, streak (cap 5), misses, helping flag; dropped after 15 misses |
@@ -605,6 +607,54 @@ writes MJPEG segments to `runtime/cache/recordings/segments/`.
   and clips being compressed or sent (`clear_cache()`). OS Wi-Fi positioning may contact the OS
 vendor's location service.
 
+### Demo identities (experimental)
+
+`identity.py` (no widgets) and `identitydialog.py`; design, data lifecycle,
+consent text and validation plan in `docs/PERSON_IDENTITY_DEMO.md`. Off by
+default (`QSettings` `identity/enabled`). Up to `MAX_PROFILES` = 3 consenting
+participants are enrolled from photos; a live person is named only on strong,
+repeated, unambiguous face evidence, otherwise `Unknown`.
+
+- **Models:** OpenCV `FaceDetectorYN` (YuNet `face_detection_yunet_2023mar.onnx`,
+  MIT) and `FaceRecognizerSF` (SFace `face_recognition_sface_2021dec.onnx`,
+  Apache-2.0; 128-d descriptors, cosine similarity), both inside the pinned
+  `opencv-python`. Files placed by hand in `models/` (`*.onnx` is Git-ignored);
+  never downloaded. Missing files: the card and Diagnostics say so, nothing else
+  changes. `FaceModels` is created once per thread (GUI for enrolment, camera
+  thread for matching).
+- **Storage:** `ProfileStore` (GUI thread) keeps `runtime/identity/profiles.json`
+  (atomic write): random `profile_id`, `display_label` (printable ASCII ≤ 24,
+  because the video font is Hershey), `created_at`, `consent_at`, `model_id`,
+  `enabled`, ≤ 5 unit descriptors. No photos are copied or kept. Deleting the
+  last profile or **Delete all identity data…** removes the folder. Descriptors
+  with another `model_id` are not used.
+- **Hand-off:** `IdentityControl` (lock) carries the switch and an immutable
+  profile snapshot from the GUI to the camera thread. `CameraThread(identity=)`
+  creates an `IdentityEngine` per session.
+- **Camera thread, per frame, after `annotate()`, the tracker and
+  `recorder.feed(frame)`:** `IdentityEngine.process(frame, tracker.tracks, t)`
+  runs at most every `IDENTITY_INTERVAL_S` = 0.5 s: YuNet on a ≤ 960 px copy;
+  faces with score ≥ 0.85 and width ≥ 40 px; `assign_faces()` links a face to a
+  track only if its centre is in the box and the track's nose or eye (from
+  `Track.joints`) is inside it; SFace descriptors feed `IdentityMatcher`. A vote
+  needs similarity ≥ `MATCH_MIN` = 0.45 and a `MATCH_MARGIN` = 0.08 lead; a name
+  needs `VOTES_NEEDED` = 3 of the last 6 votes (≤ 6 s) with no other profile;
+  4 non-supporting sightings drop it; one profile per person at a time. Names are
+  drawn by `draw_identity_labels()` on a **copy** used only for the display
+  QImage, so the fall video never contains them. It never writes tracker state.
+  Any exception sets state `error` (or `missing`) and identity stops for the
+  session; the fall pipeline goes on.
+- **Signal:** `identity_ready = Signal(object)` with a fresh `IdentityResult`
+  (`labels` {track ID: name or "Unknown"}, `status` {enabled, state, backend,
+  ms, profiles, detail, conflicts}) when something changed or every 1 s.
+  `frame_ready` is unchanged.
+- **GUI:** `MainWindow.show_identity()` stores the labels for
+  `CasePanel.update_cases(names=)` (a `· name` beside the person number; never
+  "Unknown"), updates the **Demo identities** card and
+  `DiagnosticsPopover.record_identity()`. The header **ID on** chip shows while
+  the switch is on. Names never reach `FallLog`, `NotifyPlanner`, caregiver
+  embeds, the recorder or the performance log.
+
 ### Caregiver alerts (Discord)
 
 `caregivers.py`. `DiscordNotifier` (a `QObject` owning one daemon thread and a
@@ -692,6 +742,8 @@ Vertebrate/
 │   ├── caregivers.py              # Discord notifier, one-message embed and setup dialog
 │   ├── recorder.py                # Fall video: rolling segments, compression, cache
 │   ├── notifypolicy.py            # NotifyPlanner: one caregiver message per person-fall (no Qt)
+│   ├── identity.py                # Experimental demo identities: profiles, face matching (no widgets)
+│   ├── identitydialog.py          # Demo identity profile manager and enrolment dialog
 │   ├── diagnostics.py             # Worker timing sparkline and motion toggle
 │   ├── focusrail.py               # Compact camera, case, alarm and log controls
 │   ├── locationfeed.py            # GPS receiver / OS location
@@ -716,6 +768,7 @@ Vertebrate/
 ├── docs/
 │   ├── PROJECT_GUIDE.md           # Project walkthrough
 │   ├── FALL_ENGINE_BLUEPRINT_FINAL_V2.md  # Fall Engine v2 plan (Phases 0-5); only Phase 0 is built
+│   ├── PERSON_IDENTITY_DEMO.md    # Demo identities: design as built, consent, validation plan
 │   └── acknowledgements/          # Clinic acknowledgement letter (PDF)
 ├── output/
 │   └── pdf/
@@ -882,7 +935,9 @@ Automated tests use `unittest` and need no camera:
 | `tests/test_notify_policy.py` | 19 | Phase 5 planner (pure, injected clock): one send per person-fall in every scenario; end outcomes (standing Recovered, sitting / lying / unknown Check, stored posture after the watch expires); Urgent at the siren and at the 30 s cap; Urgent ending early; kinetic Critical after 10 s with cancel, restart and `critical_basis` None during the dwell; stillness Critical at once; Check promoted at the siren; camera stop; two people; never Recovered on unknown |
 | `tests/test_notify_window.py` | 1 | Offscreen `MainWindow` with a stub notifier: fall confirmation sends nothing; stopping the camera sends one Urgent "outcome unknown" |
 | `tests/test_triage_v2.py` | 19 | Phase 4 priority rules and constants; purity (deterministic, input unchanged); `critical_basis`; exhaustive monotonic safety property (over 50 000 field replacements); unknown flags never open Check; downgrade dwell (immediate upgrades and recovered, 1.5 s hold, reset on re-escalation, held in the live report); `posture_now` lying / sitting / unknown / standing; a 0.4 s stir after critical is not `moved_after_critical` |
-| **Total** | **162** | |
+| `tests/test_identity.py` | 30 | Demo identities with fake face models: one sighting never names; agreement names; below threshold and ambiguous stay Unknown; conflicting votes block; one profile per person; no rename on one sighting; drop after mismatches; deleted profile cleared; face-to-person linking; store lifecycle, limits, ASCII labels, file contents (no photos), other-model descriptors, damaged file; enrolment guidance; engine interval, off, missing models, errors, switch-off; labels on a copy; fall tracker identical with identity on/off; camera-thread ordering; no identity in log/alerts/video modules; `identity_ready` keeps int keys |
+| `tests/test_identity_ui.py` | 5 | Offscreen: card, chip and saved switch; enrol with consent then delete all (folder removed, snapshot pushed); a photo too like another profile refused; labels reach the window only while on; Cases rows show a name but never Unknown |
+| **Total** | **197** | |
 
 The original 48 tests passed on macOS on 29 Nov 2026 using real PySide6. The 97
 Fall Engine v2 and partial-view tests (`test_replay_harness.py`,
@@ -938,6 +993,13 @@ or the fall log.
 9. Video labels stay ASCII. Discord and window text may use symbols.
 10. Update README, this file and `HANDOFF.md` in the same change when behavior,
     files or setup change.
+11. Demo identities stay an annotation: never let a name, profile or match
+    feed fall confirmation, analysis, priority, the alarm, notification policy,
+    caregiver messages, the fall log or the fall video, and never draw names on
+    a frame the recorder receives. Keep it off by default, local, consent-gated,
+    ≤ 3 profiles, descriptors only (no photos), deletable, and Unknown when
+    unsure. Change matching thresholds only with validation evidence recorded in
+    `docs/PERSON_IDENTITY_DEMO.md`.
 
 ### Definition of Done
 
@@ -959,6 +1021,11 @@ or the fall log.
 ---
 
 ## Current known limitations
+
+- **Demo identities untested with real models, a camera or participants**
+  (21 Dec 2026): thresholds are provisional; faces turned away, small, hidden or
+  in poor light (often a person lying after a fall) stay Unknown; no liveness
+  check; accuracy may vary across people and is unmeasured.
 
 - **Analysis validated on synthetic falls only.** No real-footage evaluation
   yet; expect wrong or unclear labels until a replay of the URFD clips and

@@ -1,6 +1,6 @@
 # VERTEBRATE — Handoff State
 
-**As of:** 29 Nov 2026 · **Branch:** `main`
+**As of:** 21 Dec 2026 (demo identities added; earlier rows as of 29 Nov–1 Dec) · **Branch:** `main`
 
 All six Case Desk phases are implemented. The completed UI passed the
 offscreen Qt regression suite on macOS. Live-camera verification of that UI
@@ -29,9 +29,18 @@ falls. See [`CONTEXT.md`](CONTEXT.md) for architecture and agent rules and
 | Fall Engine v2 Phase 5 | One caregiver message per person-fall: pure `notifypolicy.NotifyPlanner` (Critical at once or after 10 s for kinetics, Urgent at the siren or 30 s cap, Check / Recovered at the end, unknown on camera stop), `notification_embed()`, `MainWindow` wiring; old message kinds and `_start_pending` removed. Not committed; not yet run on macOS, a camera or Discord |
 | Partly visible after a fall | Same-person duplicate boxes merged, joint-based matching, unjudged posture keeps the streak (one fall stays one person and one fall). Not committed; not yet run on macOS or a camera |
 | Fall video | Rolling segments (deleted without a fall), recording extended until the fall ends, local H.264 compression under 8 MB, sent with the end-of-fall message or as a follow-up after urgent alerts, Fall video card with Clear video cache. Not committed; not yet run on macOS, a camera or Discord |
+| Demo identities (experimental) | `identity.py`, `identitydialog.py`: up to 3 consenting participants enrolled from photos (face descriptors only, `runtime/identity/`), OpenCV YuNet + SFace, cautious voting (Unknown when unsure), names only in the live view and Cases list, switch off by default, header **ID on** chip, Diagnostics line. 35 new tests pass in a Linux sandbox with real PySide6 6.9.2 and fake face models. Not yet run with the real ONNX files, on macOS, a camera or participants |
 | Automated checks | The original 48 tests and bytecode compilation passed on macOS. The new Fall Engine v2 tests passed only in a Linux sandbox with a stand-in for PySide6; after Phase 5 no Qt test module (`test_ui_*`, `test_frame_signal.py`, `test_notify_window.py`) has been run |
 
 ## Do these first
+
+0. **Demo identities** (only if the demo needs them): download the two OpenCV
+   Zoo face models into `models/` (README, *Demo identities*), record their
+   SHA-256 in `models/manifest.json`, run the suite, then follow the
+   validation plan in `docs/PERSON_IDENTITY_DEMO.md` with the three consenting
+   participants and 2-3 non-enrolled people. Any wrong-person name means
+   tightening `MATCH_MIN` / `MATCH_MARGIN` or falling back to manual
+   association. Compare detector fps with identity on and off.
 
 1. Run `.venv/bin/python -m unittest discover -s tests -v` (162 tests; the synthetic matrix takes 1-2 minutes),
    `.venv/bin/python -m compileall -q app.py app_modules tests tools` and
@@ -52,6 +61,7 @@ falls. See [`CONTEXT.md`](CONTEXT.md) for architecture and agent rules and
 
 | When | Change |
 |---|---|
+| 21 Dec | Demo identities (experimental): new `app_modules/identity.py` (`ProfileStore`, `IdentityControl`, `FaceModels`, `IdentityMatcher`, `assign_faces()`, `IdentityEngine`, `draw_identity_labels()`) and `identitydialog.py`; `CameraThread(identity=)` + `identity_ready = Signal(object)` after the fall pipeline and the recorder, names drawn on a display copy only; Demo identities card, **ID on** chip, Cases names, Diagnostics line; `tests/test_identity.py` (30), `tests/test_identity_ui.py` (5); `docs/PERSON_IDENTITY_DEMO.md` replaces the identity blueprint. Suite: 197 tests, 1 failure that predates this change (`test_ui_phase5` live-duration label). |
 | 30 Nov | Fall video clip trimmed to 5 s before to 10 s after the fall (`CLIP_BEFORE_S`, `CLIP_AFTER_S`); only that window is compressed and sent, the rest of the recording is deleted; `tests/test_fall_video.py` now 17. |
 | 30 Nov | Fall video: new `app_modules/recorder.py` (`FallRecorder`, `compress_clip()`, `ClipMatcher`, `cache_size()`, `clear_cache()`); `CameraThread(recorder=)` feeds annotated frames; `DiscordNotifier.send(file_path=)` with `multipart_body()`, 413 fallback, `idle`; `video_embed()`; `MainWindow` Fall video card (toggle, interval, cache size, Clear video cache), `clip_ready` signal, end-of-fall messages wait for the video; `tests/test_fall_video.py` (15). |
 | 29 Nov | Partly visible fall fix (`tracking.py`): when the legs or head are hidden after a fall, a whole-body box and a visible-joints box of the same person no longer become two IDs (`same_person_duplicates()`), tracks also match on remembered joint positions, and a lying frame with hidden legs no longer resets the streak (`posture_unjudged()`, history state `partial`); `annotate()` counts a person once; replay counts hits once per frame; `tests/test_partial_view.py` (9). Synthetic repro: 14 of 16 runs gave 2-4 IDs / falls before, 0 after. |
@@ -82,6 +92,14 @@ falls. See [`CONTEXT.md`](CONTEXT.md) for architecture and agent rules and
 | 25 Nov | Phase 0 (`f69ddad`): pose history, real frame rate |
 
 ## Open issues
+
+- **Pre-existing test failure** (seen before and after the identity work, Linux,
+  PySide6 6.9.2): `test_ui_phase5.FallLogDeskTest.test_details_and_selection_survive_live_ticks_and_insertions`
+  expects the live row's duration label to read `8 s` but finds `Nobody nearby`
+  — the Fall log detail layout changed after Phase 5 and the test (or dialog)
+  was not updated.
+- **Demo identities unvalidated**: thresholds provisional; turned-away or
+  face-down people stay Unknown; see `docs/PERSON_IDENTITY_DEMO.md`.
 
 Full list with evidence: *Current known limitations* in `CONTEXT.md`.
 

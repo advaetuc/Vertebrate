@@ -16,6 +16,21 @@ _WINDOW_SECONDS = 30.0
 _STALE_SECONDS = 3.0
 
 
+def identity_text(status: dict | None) -> str:
+    if not status or not status.get("enabled"):
+        return "Identity: off"
+    state = status.get("state")
+    if state == "missing":
+        return "Identity: face model files missing (see README)"
+    if state == "error":
+        return f"Identity: stopped after an error · {status.get('detail', '')}"
+    if state == "no_profiles":
+        return "Identity: on · no enrolled profiles"
+    ms = status.get("ms") or 0
+    timing = f" · {ms:.0f} ms per pass" if ms else ""
+    return f"Identity: {status.get('backend', '')}{timing} · {status.get('profiles', 0)} profile(s)"
+
+
 class FpsSparkline(QWidget):
     """Paint a time-scaled snapshot of the last thirty seconds of detector FPS."""
 
@@ -104,6 +119,11 @@ class DiagnosticsPopover(QFrame):
         scale.addWidget(make_label("Now", 11, obj="muted"))
         layout.addLayout(scale)
 
+        # Experimental demo identities (identity.py): backend, timing, profiles, errors.
+        self.identity = make_label("Identity: off", 12, obj="muted", wrap=True)
+        self.identity.setAccessibleName("Identity matching status")
+        layout.addWidget(self.identity)
+
         self.motion_toggle = QCheckBox()
         font = QFont(self.motion_toggle.font())
         font.setWeight(QFont.Weight.DemiBold)
@@ -112,6 +132,11 @@ class DiagnosticsPopover(QFrame):
         self.motion_toggle.toggled.connect(motion.set_reduced_motion)
         motion.changed.connect(self._sync_motion)
         layout.addWidget(self.motion_toggle)
+
+    def record_identity(self, status: dict | None) -> None:
+        """One line about demo identity matching: off, model missing, error, or
+        the backend with its smoothed time per identity pass."""
+        self.identity.setText(identity_text(status))
 
     def _sync_motion(self, reduced: bool) -> None:
         self.motion_toggle.setChecked(reduced)

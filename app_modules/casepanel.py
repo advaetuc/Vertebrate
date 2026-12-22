@@ -92,6 +92,11 @@ class CaseRowWidget(QFrame):
         self.badge = make_label("", 12, QFont.Weight.Bold, obj="caseBadge")
         header.addWidget(self.badge)
         header.addWidget(make_label(f"#{person_id}", 13, QFont.Weight.DemiBold, mono=True))
+        # Experimental demo identity (identity.py): shown only when enrolled and matched.
+        self.name = make_label("", 12, QFont.Weight.DemiBold, obj="muted")
+        self.name.setToolTip("Demo identity (experimental): a camera match, not proof of who this is.")
+        self.name.hide()
+        header.addWidget(self.name)
         self.reading = _reading_label()
         header.addWidget(self.reading, 1)
         layout.addLayout(header)
@@ -122,6 +127,12 @@ class CaseRowWidget(QFrame):
         detail_layout.addWidget(_reading_label(_READING_FOOTER, muted=True))
         layout.addWidget(self.details)
         self.details.hide()
+
+    def set_name(self, name: str | None) -> None:
+        text = f"· {name}" if name and name != "Unknown" else ""
+        if text != self.name.text():
+            self.name.setText(text)
+            self.name.setVisible(bool(text))
 
     def _toggle_details(self, expanded: bool) -> None:
         self.disclosure.setText("▾ Why this reading?" if expanded else "▸ Why this reading?")
@@ -250,7 +261,8 @@ class CasePanel(QFrame):
         self.last_event.hide()
 
     def update_cases(self, *, state: str, reports: dict[int, dict], current: dict | None,
-                     priority: str | None, last_finished: dict | None, streak: int, leader_id: int) -> None:
+                     priority: str | None, last_finished: dict | None, streak: int, leader_id: int,
+                     names: dict[int, str] | None = None) -> None:
         """Display the current event and any recovery reports still sent by the worker."""
         current_ids = current["people"] if current is not None else ()
         watching = state in ("monitoring", "fall", "alarm")
@@ -309,3 +321,4 @@ class CasePanel(QFrame):
             self._order = order
         for pid, report in visible:
             self._rows[pid].update_report(report)
+            self._rows[pid].set_name((names or {}).get(pid))
