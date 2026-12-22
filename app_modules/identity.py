@@ -39,7 +39,10 @@ MODEL_ID = "opencv-yunet-2023mar+sface-2021dec"          # descriptors are only 
 STORE_VERSION = 1
 
 MAX_PROFILES = 3
-MAX_PHOTOS = 5            # descriptors kept per profile
+MAX_PHOTOS = 5            # photos chosen per profile in the photo picker
+TOPUP_VIEWS = 8           # camera views one top-up adds (operator-driven, monitoring stopped)
+TOPUP_INTERVAL_S = 0.7    # seconds between camera frames considered during a top-up
+MAX_DESCRIPTORS = 16      # descriptors stored per profile (photos + camera views); never truncated
 LABEL_MAX_CHARS = 24      # labels are drawn with OpenCV's ASCII-only font
 
 # Provisional gates. They are NOT validated accuracy figures: tune them with the
@@ -52,6 +55,8 @@ MATCH_MIN = 0.45          # cosine similarity of the best profile (OpenCV's own 
 MATCH_MARGIN = 0.08       # ...and at least this much above the next-best profile
 STRANGER_MAX = 0.28       # a usable face this unlike EVERY profile is a stranger (between: abstain)
 SIMILAR_PROFILE = 0.40    # an enrolment photo this close to ANOTHER profile is refused
+OPENCV_SFACE_FLOOR = 0.363  # OpenCV's own SFace same-person cut-off (LFW); no threshold goes below it
+SAME_PROFILE_MIN = 0.363  # a new photo or view must be this close to EVERY accepted one of its profile (provisional)
 VOTE_WINDOW = 6           # recent match scores kept per track (for one-profile-one-person ties)
 VOTES_NEEDED = 3          # agreeing MATCH observations in a row before a label is shown (or switched)
 VOTE_MAX_AGE_S = 6.0      # ...all within this many seconds
@@ -168,14 +173,29 @@ class ProfileStore:
             raise ValueError(f"The demo holds at most {MAX_PROFILES} profiles. Delete one first.")
         if any(p.display_label.lower() == clean.lower() for p in self.profiles):
             raise ValueError("Another profile already uses this name.")
-        rows = [normalized(e) for e in embeddings][:MAX_PHOTOS]
+        rows = [normalized(e) for e in embeddings]
         if not rows:
             raise ValueError("Add at least one usable photo.")
+        if len(rows) > MAX_DESCRIPTORS:
+            raise ValueError(f"A profile holds at most {MAX_DESCRIPTORS} face views.")
         now = datetime.now().isoformat(timespec="seconds")
         profile = Profile(secrets.token_hex(8), clean, now, consent_at or now, np.array(rows, dtype=np.float32))
         self.profiles.append(profile)
         self.save()
         return profile
+
+    def add_descriptors(self, profile_id: str, descriptors) -> int:
+        """Append camera top-up views to a profile; refuses (changing nothing)
+        a batch that would pass MAX_DESCRIPTORS. Returns how many were added."""
+        profile = self._require(profile_id)
+        rows = [normalized(d) for d in descriptors]
+        if len(profile.embeddings) + len(rows) > MAX_DESCRIPTORS:
+            raise ValueError(f"A profile holds at most {MAX_DESCRIPTORS} face views "
+                             f"({len(profile.embeddings)} stored).")
+        if rows:
+            profile.embeddings = np.vstack([profile.embeddings, np.array(rows, dtype=np.float32)])
+            self.save()
+        return len(rows)
 
     def rename(self, profile_id: str, label: str) -> None:
         clean, reason = clean_label(label)
@@ -298,8 +318,8 @@ def read_image(path) -> np.ndarray | None:
     return image
 
 
-def enrolment_descriptor(models, image) -> tuple[np.ndarray | None, str]:
-    """(descriptor, "") for a usable enrolment photo, else (None, guidance)."""
+def _single_face(models, image):
+    """(face row, "") for one large, clear face alone in the image, else (None, guidance)."""
     if image is None:
         return None, "Could not open this image."
     faces = [f for f in models.detect(image) if f[-1] >= 0.6]
@@ -313,7 +333,48 @@ def enrolment_descriptor(models, image) -> tuple[np.ndarray | None, str]:
         return None, "The face is too small. Move closer or crop the photo around the face."
     if float(best[-1]) < ENROLL_SCORE_MIN:
         return None, "The face is unclear. Use a sharper, well-lit, front-facing photo."
-    return models.embed(image, best), ""
+    return best, ""
+
+
+def enrolment_descriptor(models, image) -> tuple[np.ndarray | None, str]:
+    """(descriptor, "") for a usable enrolment photo, else (None, guidance)."""
+    face, reason = _single_face(models, image)
+    return (None, reason) if face is None else (models.embed(image, face), "")
+
+
+def camera_view_descriptor(models, frame) -> tuple[np.ndarray | None, str]:
+    """(descriptor, "") for a camera top-up frame: the enrolment checks plus the
+    live quality gate (sharp, not turned or tilted); else (None, reason)."""
+    face, reason = _single_face(models, frame)
+    if face is None:
+        return None, reason
+    usable, why = face_quality(frame, face)
+    return (models.embed(frame, face), "") if usable else (None, f"Face {why}.")
+
+
+def consistency_problem(descriptor, accepted) -> str:
+    """"" when the descriptor matches EVERY accepted descriptor of its profile
+    (>= SAME_PROFILE_MIN), else guidance. Catches a wrong person's photo (F8)."""
+    if len(accepted) == 0:
+        return ""
+    scores = np.asarray(accepted, dtype=np.float32).reshape(-1, 128) @ normalized(descriptor)
+    if float(scores.min()) >= SAME_PROFILE_MIN:
+        return ""
+    return "does not look like this person's other photos; check it is the same person or use a clearer one"
+
+
+def similar_profile(descriptor, profiles, exclude_id: str | None = None):
+    """(label, score) of the most similar OTHER stored profile at or above
+    SIMILAR_PROFILE, enabled or not (Profile objects); else None."""
+    e = normalized(descriptor)
+    best = None
+    for p in profiles:
+        if p.profile_id == exclude_id or not p.compatible:
+            continue
+        score = float(np.max(p.embeddings @ e))
+        if score >= SIMILAR_PROFILE and (best is None or score > best[1]):
+            best = (p.display_label, score)
+    return best
 
 
 # -- matching -----------------------------------------------------------------

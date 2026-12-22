@@ -708,6 +708,125 @@ class Phase3EngineTest(unittest.TestCase):
         self.assertEqual(engine.labels, {1: "Unknown"})
 
 
+# -- Phase 4: enrolment consistency (F8), camera top-up storage, offline evaluation --
+
+class ConsistencyTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+
+    def test_a_photo_must_match_every_accepted_photo_of_the_profile(self):
+        self.assertEqual(identity.consistency_problem(near(A, 0.7), [A, near(A, 0.8)]), "")
+        self.assertIn("does not look like", identity.consistency_problem(B, [A]))
+        self.assertIn("does not look like", identity.consistency_problem(near(A, 0.7), [A, B]))
+        self.assertEqual(identity.consistency_problem(B, []), "")
+        self.assertGreaterEqual(identity.SAME_PROFILE_MIN, identity.OPENCV_SFACE_FLOOR)
+
+    def test_the_cross_check_includes_disabled_profiles(self):
+        store = ProfileStore(Path(self.tmp.name) / "identity")
+        alex = store.add("Alex", [A])
+        store.set_enabled(alex.profile_id, False)
+        self.assertEqual(store.snapshot(), ())
+        label, score = identity.similar_profile(near(A, 0.8), store.profiles)
+        self.assertEqual(label, "Alex")
+        self.assertGreaterEqual(score, identity.SIMILAR_PROFILE)
+        self.assertIsNone(identity.similar_profile(near(A, 0.8), store.profiles, exclude_id=alex.profile_id))
+        self.assertIsNone(identity.similar_profile(B, store.profiles))
+
+
+class DescriptorCapTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.dir = Path(self.tmp.name) / "identity"
+
+    @staticmethod
+    def views(n, seed):
+        return [near(A, 0.85, unit(np.random.default_rng(seed + i).normal(size=128) * (1 - np.abs(A)))) for i in range(n)]
+
+    def test_photos_and_camera_views_are_all_kept(self):
+        self.assertEqual((identity.MAX_PHOTOS, identity.TOPUP_VIEWS, identity.MAX_DESCRIPTORS), (5, 8, 16))
+        store = ProfileStore(self.dir)
+        alex = store.add("Alex", self.views(5, 0))
+        self.assertEqual(store.add_descriptors(alex.profile_id, self.views(8, 100)), 8)
+        self.assertEqual(ProfileStore(self.dir).profiles[0].embeddings.shape, (13, 128))
+
+    def test_never_silently_truncated(self):
+        store = ProfileStore(self.dir)
+        alex = store.add("Alex", self.views(5, 0))
+        store.add_descriptors(alex.profile_id, self.views(8, 100))
+        with self.assertRaises(ValueError):
+            store.add_descriptors(alex.profile_id, self.views(4, 200))  # 13 + 4 > 16
+        self.assertEqual(ProfileStore(self.dir).profiles[0].embeddings.shape, (13, 128))
+        with self.assertRaises(ValueError):
+            ProfileStore(Path(self.tmp.name) / "other").add("Bea", self.views(identity.MAX_DESCRIPTORS + 1, 300))
+
+    def test_deleting_a_profile_removes_photo_and_camera_descriptors(self):
+        store = ProfileStore(self.dir)
+        alex = store.add("Alex", self.views(5, 0))
+        store.add_descriptors(alex.profile_id, self.views(8, 100))
+        store.delete(alex.profile_id)
+        self.assertFalse(self.dir.exists())
+
+
+def _eval_tool():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("identity_eval", ROOT / "tools" / "identity_eval.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _clip(split, expected, vectors, fps=15.0):
+    times = np.arange(len(vectors), dtype=np.float64) / fps * 5  # every 5th frame of a 15 fps clip
+    return {"path": f"{split}-{expected}-{len(vectors)}.mp4", "split": split, "expected": expected,
+            "times": times, "descriptors": np.array(vectors, dtype=np.float32)}
+
+
+class EvalToolTest(unittest.TestCase):
+    def setUp(self):
+        self.tool = _eval_tool()
+        self.tmp = TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+
+    def test_cache_round_trip(self):
+        path = Path(self.tmp.name) / "c.npz"
+        times, desc = np.array([0.0, 0.33]), np.array([A, B], dtype=np.float32)
+        self.tool.save_cache(path, times, desc, {"clip": "x.mp4"})
+        got_times, got_desc, meta = self.tool.load_cache(path)
+        self.assertTrue(np.array_equal(got_times, times))
+        self.assertTrue(np.allclose(got_desc, desc))
+        self.assertEqual(meta["clip"], "x.mp4")
+
+    def test_thresholds_are_chosen_on_tune_and_test_is_only_reported(self):
+        clips = [
+            _clip("tune", "Alex", [near(A, 0.7)] * 10),
+            _clip("tune", "Unknown", [near(A, 0.50)] * 10),   # highest stranger score on tune
+            _clip("test", "Alex", [near(A, 0.75)] * 10),
+            _clip("test", "Unknown", [near(A, 0.72)] * 10),   # above the tune choice: a wrong name on test
+        ]
+        result = self.tool.run_sweep(clips, PROFILES)
+        chosen = result["chosen"]
+        self.assertGreater(chosen["match_min"], 0.50)
+        self.assertGreaterEqual(chosen["match_min"], 0.363)
+        self.assertEqual(chosen, self.tool.run_sweep(clips[:2], PROFILES)["chosen"], "test must not change the choice")
+        self.assertLess(chosen["match_min"], 0.72)
+        self.assertAlmostEqual(result["tune"]["highest_nonenrolled"], 0.50, places=2)
+        self.assertEqual((result["tune"]["wrong_names"], result["tune"]["named"]), (0, 1))
+        self.assertEqual((result["test"]["wrong_names"], result["test"]["named"]), (1, 1))
+
+    def test_the_opencv_floor_is_respected(self):
+        clips = [_clip("tune", "Alex", [near(A, 0.7)] * 10), _clip("tune", "Unknown", [near(A, 0.10)] * 10)]
+        self.assertGreaterEqual(self.tool.run_sweep(clips, PROFILES)["chosen"]["match_min"], 0.363)
+
+    def test_help_runs_offline(self):
+        import subprocess
+        done = subprocess.run([sys.executable, str(ROOT / "tools" / "identity_eval.py"), "--help"],
+                              capture_output=True, text=True, timeout=60)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("--manifest", done.stdout)
+
+
 def _fall_frames():
     """A person standing, then lying (fallen) for long enough to be confirmed and watched."""
     stand = [(200, 80, 280, 400)] * 10

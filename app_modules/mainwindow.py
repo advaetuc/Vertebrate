@@ -559,7 +559,8 @@ class MainWindow(QMainWindow):
     @Slot()
     def open_identities(self) -> None:
         if self.identity_dialog is None:
-            self.identity_dialog = IdentityDialog(self.identity_store, FaceModels, self)
+            self.identity_dialog = IdentityDialog(self.identity_store, FaceModels, self,
+                                                  monitoring=lambda: self.worker is not None)
             self.identity_dialog.profiles_changed.connect(self._identity_profiles_changed)
         self.identity_dialog.refresh()
         self.identity_dialog.show()
