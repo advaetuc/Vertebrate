@@ -157,6 +157,10 @@ class MainWindow(QMainWindow):
                                                 self.identity_store.snapshot())
         self._identity_labels: dict[int, str] = {}
         self._identity_status: dict | None = None
+        self._identity_latest = None  # the latest IdentityResult while names are on
+        # {person ID: {"name", "state", "evidence_age_s", "sent"}} bound when that
+        # person's fall is confirmed; text for the banner, Cases, alert and log only.
+        self._fall_identities: dict[int, dict] = {}
         self.identity_dialog = None
         self.notifier = DiscordNotifier(self.settings, self)  # caregiver alerts (off until set up)
         self.notifier.result.connect(self.notification_result)
@@ -513,6 +517,14 @@ class MainWindow(QMainWindow):
         self.identity_toggle.setChecked(self.identity_control.snapshot()[0])
         self.identity_toggle.toggled.connect(self._identity_toggled)
         layout.addWidget(self.identity_toggle)
+        self.identity_share_toggle = QCheckBox("Include resident names in alerts and fall log")
+        self.identity_share_toggle.setAccessibleName("Include resident names in alerts and fall log")
+        self.identity_share_toggle.setToolTip("Off by default. With names on, a fallen person's likely name is added "
+                                              "to their Discord alert and the fall log. Only with every "
+                                              "participant's consent.")
+        self.identity_share_toggle.setChecked(self._setting_bool("identity/share_in_alerts", False))
+        self.identity_share_toggle.toggled.connect(self._share_toggled)
+        layout.addWidget(self.identity_share_toggle)
         self.identity_detail = make_label("", 12, obj="muted", wrap=True)
         layout.addWidget(self.identity_detail)
         self.identity_button = QPushButton("Manage profiles…")
@@ -530,14 +542,54 @@ class MainWindow(QMainWindow):
         self.identity_control.set_enabled(enabled)
         if not enabled:
             self._identity_labels = {}
+            self._identity_latest = None
+            self._fall_identities = {}
+            self.fall_log.set_residents({})
             self._refresh_cases()
         self.identity_chip.setVisible(enabled)
         self.refresh_identity_card()
+
+    @Slot(bool)
+    def _share_toggled(self, share: bool) -> None:
+        if share and not self._confirm_share_alerts():
+            self.identity_share_toggle.blockSignals(True)
+            self.identity_share_toggle.setChecked(False)
+            self.identity_share_toggle.blockSignals(False)
+            return
+        self.settings.setValue("identity/share_in_alerts", share)
+        self.refresh_identity_card()
+
+    def _confirm_share_alerts(self) -> bool:
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.Warning)
+        box.setWindowTitle("Include resident names?")
+        box.setText("Add likely resident names to Discord alerts and the fall log?")
+        box.setInformativeText("Turn this on only if every enrolled participant's consent covers sending their "
+                               "name, their fall and the location to the caregivers' Discord channel and "
+                               "recording them in this computer's fall log. A name is a camera guess; caregivers "
+                               "are asked to confirm in person.")
+        include = box.addButton("Include names", QMessageBox.ButtonRole.AcceptRole)
+        cancel = box.addButton(QMessageBox.StandardButton.Cancel)
+        box.setDefaultButton(cancel)
+        box.setEscapeButton(cancel)
+        box.exec()
+        return box.clickedButton() is include
+
+    def _sharing_names(self) -> bool:
+        """Names go to Discord and the fall log only with BOTH switches on."""
+        return self.identity_toggle.isChecked() and self.identity_share_toggle.isChecked()
 
     def refresh_identity_card(self) -> None:
         count = len(self.identity_store.profiles)
         active = len(self.identity_store.snapshot())
         enabled = self.identity_toggle.isChecked()
+        share = self._sharing_names()
+        where = ("Names also go to the fall log and Discord alerts; never into fall videos." if share else
+                 "Names show only in this window; alerts, video and the log use person numbers.")
+        self.identity_share_toggle.setEnabled(enabled)
+        self.identity_chip.setToolTip("Demo identity matching is on (experimental). " + (
+            "Likely names also go to the fall log and Discord alerts (participants must have agreed)." if share
+            else "Names show only in this window; alerts and the fall log use person numbers."))
         status = self._identity_status or {}
         if self.identity_store.error:
             detail = self.identity_store.error
@@ -548,11 +600,11 @@ class MainWindow(QMainWindow):
         elif status.get("state") == "error":
             detail = f"Stopped after an error; fall monitoring goes on. {status.get('detail', '')}"
         elif not active:
-            detail = "On, but no enabled profiles. Add people under Manage profiles."
+            detail = f"On, but no enabled profiles. Add people under Manage profiles. {where}"
         else:
             named = sum(1 for label in self._identity_labels.values() if label != "Unknown")
             live = f" · {named} named now" if self.worker is not None and self._identity_labels else ""
-            detail = f"On · {active} profile(s){live}. Names show only in this window; never in alerts, video or the log."
+            detail = f"On · {active} profile(s){live}. {where}"
         self.identity_detail.setText(detail)
         self.identity_card.summary.setText(f"ID {'on' if enabled else 'off'} · {count} enrolled")
 
@@ -575,10 +627,12 @@ class MainWindow(QMainWindow):
     @Slot(object)
     def show_identity(self, result) -> None:
         """Latest demo identity labels and status from the camera thread (never
-        used by the fall log, alarm, notification planners or fall video)."""
+        used by fall detection, the alarm, notification planners or fall video;
+        names reach alerts and the log only through _bind_fall_identities)."""
         if self.sender() is not self.worker or self._stopping:
             return
         self._identity_labels = dict(result.labels) if self.identity_toggle.isChecked() else {}
+        self._identity_latest = result if self.identity_toggle.isChecked() else None
         self._identity_status = dict(result.status)
         self.diagnostics.record_identity(self._identity_status)
         self.refresh_identity_card()
@@ -750,7 +804,15 @@ class MainWindow(QMainWindow):
 
     def _who(self) -> str:
         current = self.fall_log.current
-        return people_text(current["people"]) if current is not None else "Person"
+        if current is None:
+            return "Person"
+        names = [(pid, b["name"]) for pid, b in sorted(self._fall_identities.items())
+                 if pid in current["people"] and b["name"] != "Unknown"]
+        if not names:
+            return people_text(current["people"])
+        if len(current["people"]) == 1:
+            return f"{people_text(current['people'])} · likely {names[0][1]}"
+        return people_text(current["people"]) + " · " + ", ".join(f"#{pid} likely {name}" for pid, name in names)
 
     def _fall_detail(self) -> str:
         if self.fall_log.current is None:
@@ -959,7 +1021,7 @@ class MainWindow(QMainWindow):
             state=self._state, reports=self._aftermath, current=current,
             priority=priority,
             last_finished=self.fall_log.last_finished, streak=self._evidence, leader_id=self._leader_id,
-            names=self._identity_labels,
+            names={**self._identity_labels, **{pid: b["name"] for pid, b in self._fall_identities.items()}},
         )
         active = (sum(self._aftermath.get(pid, {}).get("status") != "recovered"
                       for pid in current["people"]) if current is not None else 0)
@@ -1050,6 +1112,8 @@ class MainWindow(QMainWindow):
                     self._planners = {}  # a new fall: nothing sent for anyone yet
                 elif was_falling and self.fall_log.current is None:
                     self._finish_planners(None, ending)
+                    self._fall_identities = {}
+            self._bind_fall_identities()
             # Caregivers get one message per person-fall (notifypolicy), not one per change.
             if {"critical", "helper"} & set(self.fall_log.note_aftermath(aftermath)):
                 self.log_changed()
@@ -1104,6 +1168,8 @@ class MainWindow(QMainWindow):
             self._finish_planners(reason, self._event_context())  # outcome unknown, never Recovered
         if self.fall_log.close_event(reason):
             self.log_changed()
+        self._fall_identities = {}
+        self._identity_latest = None
         self.location.stop()
         worker = self.worker
         self.worker = None
@@ -1260,12 +1326,57 @@ class MainWindow(QMainWindow):
             self._deliver(pid, planner.step(now, snapshot), context)
         self._planners = {}
 
+    def _bind_fall_identities(self) -> None:
+        """Bind each fallen person's demo identity when their fall is confirmed.
+        Until their message is sent, a guarded update may name an Unknown person
+        or withdraw a name, but only while nobody else is near them, so a
+        helper's face never names (or un-names) the person who fell. Reads
+        nothing the fall pipeline, alarm or planners use; changes none of it."""
+        current = self.fall_log.current
+        if current is None or not self.identity_toggle.isChecked():
+            return
+        latest = self._identity_latest
+        labels, states = (latest.labels, latest.states) if latest is not None else ({}, {})
+        for pid in sorted(current["people"]):
+            live, bound = labels.get(pid), self._fall_identities.get(pid)
+            if bound is None:
+                name = live or "Unknown"
+                age = latest.evidence_age_s.get(pid) if latest is not None and name != "Unknown" else None
+                self._fall_identities[pid] = {"name": name, "state": states.get(pid, "Unknown"),
+                                              "evidence_age_s": age, "sent": False}
+                continue
+            good = live == "Unknown" or states.get(pid) == "Confirmed"
+            if bound["sent"] or live is None or live == bound["name"] or not good or not self._alone(pid):
+                continue
+            if bound["name"] == "Unknown":  # named after confirmation: no "seen before the fall"
+                bound.update(name=live, state=states[pid], evidence_age_s=None)
+            else:  # conflicting evidence: when unsure, Unknown
+                bound.update(name="Unknown", state="Unknown", evidence_age_s=None)
+        self.fall_log.set_residents({pid: b["name"] for pid, b in self._fall_identities.items()}
+                                    if self._sharing_names() else {})
+
+    def _alone(self, pid: int) -> bool:
+        """Nobody near, with, coming to or (so far) helping this fallen person."""
+        report = self._aftermath.get(pid)
+        return report is not None and not any(report.get(key) for key in ("nearby", "with_them", "approaching",
+                                                                            "helpers"))
+
+    def _shared_resident(self, pid: int):
+        """(name, seconds seen before the fall) for the alert, or None unless shared."""
+        bound = self._fall_identities.get(pid)
+        if bound is None or bound["name"] == "Unknown" or not self._sharing_names():
+            return None
+        return bound["name"], bound["evidence_age_s"]
+
     def _deliver(self, pid: int, notification, context: dict) -> None:
         if notification is None:
             return
         embed = notification_embed(notification, self.fall_log.device, pid, context.get("location"),
                                    nearby=context.get("nearby", ()), helpers=context.get("helpers", ()),
-                                   no_response=context.get("no_response", False))
+                                   no_response=context.get("no_response", False),
+                                   resident=self._shared_resident(pid))
+        if pid in self._fall_identities:
+            self._fall_identities[pid]["sent"] = True  # the name in that message is final
         item = (notification.priority, embed, notification.ping)
         # Urgent and Critical messages (they ping) never wait. A Check / Recovered
         # message, sent when the fall ends, waits for the fall video and carries it.

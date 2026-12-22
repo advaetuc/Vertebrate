@@ -866,10 +866,54 @@ class FallIndependenceTest(unittest.TestCase):
         self.assertIn("display = frame.copy()", source)
 
     def test_identity_is_not_used_by_the_log_alerts_or_video(self):
-        for name in ("falllog.py", "caregivers.py", "notifypolicy.py", "recorder.py", "fallanalysis.py",
-                     "tracking.py", "common.py"):
+        for name in ("notifypolicy.py", "recorder.py", "fallanalysis.py", "tracking.py"):
             text = (ROOT / "app_modules" / name).read_text(encoding="utf-8")
             self.assertNotIn("identity", text.lower(), f"{name} must not depend on demo identities")
+
+
+class ResidentEmbedTest(unittest.TestCase):
+    """Phase 5: the optional resident line in the one Discord message per person-fall."""
+
+    @staticmethod
+    def _notification():
+        from app_modules.notifypolicy import Notification
+        return Notification(label="Urgent", priority="urgent", ping=True, outcome="Not moving for 16 s",
+                            trigger="stop", peak_priority="urgent", down_s=18.0, siren_rang=True,
+                            report={"fall_type": "sudden", "pattern": "unclear"})
+
+    @staticmethod
+    def _same(embed):
+        return {k: v for k, v in embed.items() if k not in ("timestamp", "description")}
+
+    def test_a_shared_name_adds_one_line_and_changes_nothing_else(self):
+        from app_modules.caregivers import notification_embed
+        plain = notification_embed(self._notification(), "desk", 2)
+        named = notification_embed(self._notification(), "desk", 2, resident=("Meera", 3.2))
+        self.assertIn("Person #2 · likely Meera (camera match, face seen 3 s before fall). Confirm in person.",
+                      named["description"])
+        lines = named["description"].split("\n")
+        self.assertEqual([line for line in lines if "likely" not in line], plain["description"].split("\n"))
+        self.assertEqual(len(lines), len(plain["description"].split("\n")) + 1)
+        self.assertEqual(self._same(named), self._same(plain))
+        self.assertTrue(named["title"].endswith("Person #2"))
+
+    def test_a_name_seen_at_or_after_confirmation_says_camera_match(self):
+        from app_modules.caregivers import notification_embed
+        for age in (None, 0.0, 0.4):
+            embed = notification_embed(self._notification(), "desk", 2, resident=("Meera", age))
+            self.assertIn("Person #2 · likely Meera (camera match). Confirm in person.", embed["description"])
+
+    def test_unknown_or_no_resident_adds_nothing(self):
+        from app_modules.caregivers import notification_embed
+        plain = notification_embed(self._notification(), "desk", 2)
+        for resident in (None, ("Unknown", 2.0)):
+            embed = notification_embed(self._notification(), "desk", 2, resident=resident)
+            self.assertEqual(embed["description"], plain["description"])
+
+    def test_video_follow_up_keeps_person_numbers_only(self):
+        import inspect
+        from app_modules.caregivers import video_embed
+        self.assertNotIn("resident", inspect.signature(video_embed).parameters)
 
 
 class IdentitySignalTest(unittest.TestCase):

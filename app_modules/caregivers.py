@@ -268,10 +268,12 @@ def caregiver_embed(kind: str, device: str, title: str, description: str, locati
 
 
 def notification_embed(notification, device: str, person_id: int, location=None, *,
-                       nearby=(), helpers=(), no_response: bool = False) -> dict:
+                       nearby=(), helpers=(), no_response: bool = False, resident=None) -> dict:
     """The one Discord embed for a person-fall: '<emoji> <LABEL> — <what> —
     Person #N' with Outcome, Peak priority, How they fell, People around,
-    Help, Nobody responded, Time down, Siren rang and Location. Text only."""
+    Help, Nobody responded, Time down, Siren rang and Location. Text only.
+    `resident` is (name, seconds the face was seen before the fall or None),
+    passed only when the operator chose to share names; it adds one line."""
     report = notification.report or {}
     emoji, word, color = PRIORITY_STYLE[notification.priority][:3]
     pattern = report.get("pattern")
@@ -300,6 +302,10 @@ def notification_embed(notification, device: str, person_id: int, location=None,
         signs = pattern_detail(report)
         description += (f"\nWhat it may mean: {PATTERN_TEXT[pattern][1]}." + (f" Signs: {signs}" if signs else "")
                         + "\n_Pattern from camera analysis — not a medical diagnosis._")
+    name, seen_before = resident or ("Unknown", None)
+    if name != "Unknown":
+        seen = f", face seen {seen_before:.0f} s before fall" if seen_before is not None and seen_before >= 0.5 else ""
+        description += f"\nPerson #{person_id} · likely {name} (camera match{seen}). Confirm in person."
     if notification.priority in ("urgent", "critical"):
         description += "\nPlease check on them now."
     return caregiver_embed(notification.priority, device, f"{emoji} {word} — {what} — Person #{person_id}",

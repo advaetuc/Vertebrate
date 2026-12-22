@@ -37,7 +37,8 @@ class FallLog:
                                 "moved": False, "longest_still": 0.0, "critical_at": None,
                                 "critical_ids": set(), "moved_again": False, "recovered": {},
                                 "still_now": {}, "nearby": set(), "helpers": [], "help_after": None,
-                                "no_response": False, "types": {}, "priority": None, "priority_now": {}}
+                                "no_response": False, "types": {}, "priority": None, "priority_now": {},
+                                "residents": {}}
                 return True
             self.current["people"].update(person_ids)  # someone else may fall during the event
             if self.current["location"] is None and location is not None:
@@ -100,6 +101,22 @@ class FallLog:
                 changes.append("no_response")
         return changes
 
+    def set_residents(self, names: dict) -> None:
+        """Names shared for the ongoing event's people ({person ID: name or
+        'Unknown'}); the caller passes {} unless resident sharing is on."""
+        if self.current is not None:
+            self.current["residents"] = dict(names)
+
+    @staticmethod
+    def resident_text(event: dict) -> str:
+        """'Meera' for one person, '#2:Meera;#5:Unknown' for several, '' if nobody is named."""
+        names = {pid: event["residents"].get(pid, "Unknown") for pid in sorted(event["people"])}
+        if all(name == "Unknown" for name in names.values()):
+            return ""
+        if len(names) == 1:
+            return next(iter(names.values()))
+        return ";".join(f"#{pid}:{name}" for pid, name in names.items())
+
     def still_people(self) -> list[int]:
         """People in the ongoing event lying still past the critical time."""
         return sorted(pid for pid, still in self.current["still_now"].items() if still) if self.current else []
@@ -157,6 +174,7 @@ class FallLog:
             "help_after_seconds": f"{event['help_after']:.0f}" if event["help_after"] is not None else "",
             **self.type_fields(event),
             "priority": event["priority"] or "",
+            "resident": self.resident_text(event),
         }
         self.last_finished = {**row, "location": location, "seconds": seconds, "people": sorted(event["people"])}
         try:

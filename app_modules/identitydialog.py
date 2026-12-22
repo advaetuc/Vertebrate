@@ -16,9 +16,11 @@ from .identity import (DETECTOR_FILE, MAX_DESCRIPTORS, MAX_PHOTOS, MAX_PROFILES,
 PRIVACY_TEXT = (
     "Experimental, for a supervised demo only. Ask each participant first, and use an alias if they prefer. "
     "Each photo is read once on this computer to make a face descriptor (128 numbers); the photo itself is "
-    "not copied or kept. Names appear only in this window's live view and Cases list — never in caregiver "
-    "alerts, fall videos or the fall log — and naming a person never changes how a fall is detected or rated. "
-    "When the evidence is weak the person is shown as Unknown.")
+    "not copied or kept. When names are on, they appear in this window's live view and Cases list. Only if the "
+    "operator also turns on \"Include resident names in alerts and fall log\" are a person's name, their fall and "
+    "the location also written to this computer's fall log and sent to the caregivers' Discord channel. Names are "
+    "never burned into fall videos or performance logs, and naming a person never changes how a fall is detected "
+    "or rated. When the evidence is weak the person is shown as Unknown.")
 PHOTO_TIPS = ("Use 3–5 photos of this person alone: facing the camera, good light, face large and sharp, "
               "no sunglasses or mask.")
 MODEL_HELP = (f"Face models are missing. Download {DETECTOR_FILE} (MIT) and {RECOGNIZER_FILE} (Apache-2.0) "
@@ -53,7 +55,9 @@ class AddProfileDialog(QDialog):
         self.results.setAccessibleName("Photo results")
         self.results.setMinimumHeight(110)
         layout.addWidget(self.results)
-        self.consent = QCheckBox("This person has agreed to take part, knows what is stored and how to delete it")
+        self.consent = QCheckBox("This person has agreed to take part, knows what is stored and how to delete it,\n"
+                                 "and agrees that, if sharing is on, their name, fall and location go to the\n"
+                                 "fall log and Discord")
         self.consent.setAccessibleName("Participant consent")
         self.consent.toggled.connect(self._refresh)
         layout.addWidget(self.consent)

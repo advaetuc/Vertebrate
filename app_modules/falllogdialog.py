@@ -374,7 +374,8 @@ class FallLogDialog(QDialog):
             coordinates = f"{row['latitude']}, {row['longitude']}"
         groups = {
             "Event": [f"Start  {_value(row, 'fall_detected_at')}", f"End  {_value(row, 'ended_at')}",
-                      f"UTC offset  {_value(row, 'utc_offset')}   ·   People  {_ids(row, 'person_ids')}"],
+                      f"UTC offset  {_value(row, 'utc_offset')}   ·   People  {_ids(row, 'person_ids')}"]
+                     + ([f"Resident  {row['resident']}"] if row.get("resident") else []),
             "Local alarm": [f"Delay  {_value(row, 'alarm_after_seconds', ' s')}",
                             f"Rang  {_value(row, 'alarm_rang_at')}", f"Silenced  {_value(row, 'alarm_silenced_at')}"],
             "After the fall": [_value(row, "after_fall"),
